@@ -64,6 +64,18 @@ static const ManagedPatch kPatches[] = {
     // like Slippy Penguin's Slip & Slide, which can't be bought without Play billing).
     {"Assembly-CSharp.dll", "", "Character", "IsUnlocked", 0, PatchKind::Ret1, "unlock all"},
     {"Assembly-CSharp.dll", "", "Character", "IsPurchased", 0, PatchKind::Ret1, "unlock all"},
+    // Android-only services without a Java side throw or spam logs during boot:
+    // ~600x "PurchaseType not available until store data has loaded", Tenjin NRE,
+    // UnityNotificationManager JNI storm + exception, and Play Billing NRE.
+    {"Assembly-CSharp.dll", "", "Character", "GetConfiguredPurchaseType", 0, PatchKind::Ret0, "no play billing"},
+    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_Connect", 0, PatchKind::Ret, "no tenjin"},
+    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_LogEvent", 2, PatchKind::Ret, "no tenjin"},
+    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_LogPurchase", 1, PatchKind::Ret, "no tenjin"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "Startup", 0, PatchKind::Ret, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "ClearLocalNotifications", 0, PatchKind::Ret, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "SetLocalNotifications", 0, PatchKind::Ret, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "OnApplicationPause", 1, PatchKind::Ret, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "GenericBiller", "Init", 0, PatchKind::Ret, "no play billing"},
 };
 
 static const Il2CppImage* find_image(const char* name) {
