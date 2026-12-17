@@ -274,6 +274,15 @@ static int64_t (*il2cpp_gc_get_max_time_slice_ns)();
 
 // Called on the Unity main thread every frame; the game sets 60 fps itself.
 void il2cpp_tick() {
+    static const bool diag = getenv("CR_DIAG") != nullptr;
+    if (diag) {
+        static int n = 0;
+        if (n++ % 600 == 300) {
+            static auto reach = (int (*)())il2cpp_resolve_icall("UnityEngine.Application::get_internetReachability()");
+            static auto inet = (bool (*)(const void*))il2cpp_find_method("Assembly-CSharp.dll", "", "CrossyDeviceInfo", "IsInternetAvailable", 0);
+            LOGI("diag: internetReachability=%d IsInternetAvailable=%d", reach ? reach() : -1, inet ? inet(nullptr) : -1);
+        }
+    }
     static const bool gcLog = getenv("CR_GCLOG") != nullptr;
     if (gcLog && il2cpp_gc_get_heap_size) {
         static int n = 0;

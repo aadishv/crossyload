@@ -61,6 +61,9 @@ static void define_unity(ENV* env) {
     up->HookInstanceFunction(env, "getActivity", [](ENV*, Object*) { return g_activity; });
     up->HookGetterFunction(env, "currentActivity", [](ENV*) { return g_activity; });
     up->HookGetterFunction(env, "currentContext", [](ENV*) { return g_activity; });
+    // Application.internetReachability: 2 = ReachableViaLocalAreaNetwork
+    up->HookInstanceFunction(env, "getNetworkConnectivity", [](ENV*, Object*) -> jint { return 2; });
+    up->HookInstanceFunction(env, "getNetworkProxySettings", [](ENV*, Object*, std::shared_ptr<String>) -> std::shared_ptr<String> { return nullptr; });
     up->HookInstanceFunction(env, "loadLibrary", [](ENV*, Object*, std::shared_ptr<String> name) -> jboolean {
         if (sstr(name).rfind("Firebase", 0) == 0) {
             LOGI("UnityPlayer.loadLibrary(%s) refused (Firebase needs its Java side)", sstr(name).c_str());
