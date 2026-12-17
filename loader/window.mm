@@ -28,7 +28,13 @@ bool window_create(int w, int h) {
         LOGE("SDL_Init: %s", SDL_GetError());
         return false;
     }
-    g_sdlWindow = SDL_CreateWindow("Crossy Road", w, h, SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE);
+    // CR_NOFOCUS=1 (used by test scripts): don't steal keyboard focus from the user
+    SDL_WindowFlags extra = 0;
+    if (getenv("CR_NOFOCUS")) {
+        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+        extra |= SDL_WINDOW_NOT_FOCUSABLE;
+    }
+    g_sdlWindow = SDL_CreateWindow("Crossy Road", w, h, SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | extra);
     if (!g_sdlWindow) { LOGE("SDL_CreateWindow: %s", SDL_GetError()); return false; }
     // Game content under the traffic lights: transparent, full-size-content titlebar.
     if (NSWindow* nsw = (__bridge NSWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(g_sdlWindow), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr)) {
@@ -98,6 +104,11 @@ static void start_sdl_key_script() {
 void window_run_event_loop() {
     start_sdl_key_script();
     bool mouseDown = false;
+    // Two-finger scroll becomes a touch drag starting at the cursor (menus are
+    // touch-scrolled); the drag ends after a short pause in wheel events.
+    bool scrolling = false;
+    float sx = 0, sy = 0;
+    Uint64 lastWheel = 0;
     // CR_RESIZE="sec:w,h" resizes the window once (testing)
     double resizeAt = -1; int rw = 0, rh = 0;
     if (const char* r = getenv("CR_RESIZE")) sscanf(r, "%lf:%d,%d", &resizeAt, &rw, &rh);
@@ -108,7 +119,12 @@ void window_run_event_loop() {
             resizeAt = -1;
         }
         SDL_Event e;
-        if (!SDL_WaitEventTimeout(&e, 50)) continue;
+        bool got = SDL_WaitEventTimeout(&e, scrolling ? 10 : 50);
+        if (scrolling && SDL_GetTicks() - lastWheel > 120) {
+            jni_post_touch(ACTION_UP, 0, sx, sy);
+            scrolling = false;
+        }
+        if (!got) continue;
         float s = g_window.scale;
         switch (e.type) {
         case SDL_EVENT_QUIT:
@@ -130,6 +146,21 @@ void window_run_event_loop() {
                 jni_post_touch(ACTION_UP, 0, e.button.x * s, e.button.y * s, e.button.timestamp);
             }
             break;
+        case SDL_EVENT_MOUSE_WHEEL: {
+            if (mouseDown) break;
+            float dir = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
+            const float k = 18.0f * s; // pixels per wheel unit
+            if (!scrolling) {
+                sx = e.wheel.mouse_x * s; sy = e.wheel.mouse_y * s;
+                jni_post_touch(ACTION_DOWN, 0, sx, sy, e.wheel.timestamp);
+                scrolling = true;
+            }
+            sx -= e.wheel.x * dir * k;
+            sy += e.wheel.y * dir * k;
+            jni_post_touch(ACTION_MOVE, 0, sx, sy, e.wheel.timestamp);
+            lastWheel = SDL_GetTicks();
+            break;
+        }
         case SDL_EVENT_MOUSE_MOTION:
             if (mouseDown) jni_post_touch(ACTION_MOVE, 0, e.motion.x * s, e.motion.y * s, e.motion.timestamp);
             break;

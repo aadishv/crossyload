@@ -5,6 +5,7 @@
 #include <mcpelauncher/linker.h>
 #include <unistd.h>
 #include <chrono>
+#include <set>
 #include <SDL3/SDL_timer.h>
 #include <atomic>
 
@@ -41,6 +42,7 @@ static const bool g_latency = getenv("CR_LATENCY") != nullptr;
 void jni_attach_game_looper();
 void il2cpp_preload();
 void il2cpp_tick();
+bool game_waiting_for_tap();
 void define_input(ENV* env);
 static void drain_input(JNIEnv* jenv);
 static void handle_resize(JNIEnv* jenv);
@@ -340,7 +342,32 @@ void jni_post_key(int action, int keycode, uint64_t eventNs) {
     g_input.push_back(e);
 }
 
+// Synthetic touch gestures, spread over frames so the game sees a real tap/swipe.
+struct PendingTouch { int frames; int action; float x, y; };
+static std::deque<PendingTouch> g_synth;
+static void synth_gesture(int dir) {
+    float cx = g_window.widthPx * 0.5f, cy = g_window.heightPx * 0.55f;
+    float len = std::min(g_window.widthPx.load(), g_window.heightPx.load()) * 0.15f;
+    float dx = dir == 3 ? -1 : dir == 4 ? 1 : 0, dy = dir == 2 ? 1 : 0;
+    g_synth.push_back({0, 0, cx, cy});
+    if (dx || dy) {
+        for (int i = 1; i <= 3; i++) g_synth.push_back({1, 2, cx + dx * len * i / 3, cy + dy * len * i / 3});
+        g_synth.push_back({1, 1, cx + dx * len, cy + dy * len});
+    } else {
+        g_synth.push_back({2, 1, cx, cy});
+    }
+}
+
 static void drain_input(JNIEnv* jenv) {
+    // feed one step of any synthetic gesture per frame
+    if (!g_synth.empty()) {
+        if (g_synth.front().frames > 0) g_synth.front().frames--;
+        else {
+            auto t = g_synth.front();
+            g_synth.pop_front();
+            jni_post_touch(t.action, 0, t.x, t.y);
+        }
+    }
     static auto inject = (jboolean (*)(JNIEnv*, jobject, jobject, jint))native_of(ENV::FromJNIEnv(jenv), "com/unity3d/player/UnityPlayer", "nativeInjectEvent");
     std::deque<std::shared_ptr<Object>> events;
     {
@@ -348,6 +375,23 @@ static void drain_input(JNIEnv* jenv) {
         events.swap(g_input);
     }
     for (auto& e : events) {
+        if (auto k = dynamic_cast<JKeyEvent*>(e.get())) {
+            // TouchController actions: Up=1 Down=2 Left=3 Right=4
+            int a = 0;
+            switch (k->keyCode) {
+            case 19: case 51: case 62: case 66: a = 1; break; // up, W, space, enter
+            case 20: case 47: a = 2; break;                   // down, S
+            case 21: case 29: a = 3; break;                   // left, A
+            case 22: case 32: a = 4; break;                   // right, D
+            }
+            static std::set<int> swallowedUp;
+            if (k->action == 0 && a && game_waiting_for_tap()) {
+                synth_gesture(a);
+                swallowedUp.insert(k->keyCode);
+                continue;
+            }
+            if (k->action == 1 && swallowedUp.erase(k->keyCode)) continue;
+        }
         jobject ref = (jobject)JNITypes<std::shared_ptr<Object>>::ToJNIReturnType(ENV::FromJNIEnv(jenv), e);
         inject(jenv, r_player, ref, 0);
     }

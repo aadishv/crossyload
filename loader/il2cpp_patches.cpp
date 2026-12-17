@@ -179,6 +179,23 @@ void il2cpp_tick() {
 
 void il2cpp_set_target_fps(int fps) { g_targetFps = fps; }
 
+// True while the game is waiting for the tap that starts a run (title screen).
+// There keyboard input only drives UI navigation, so the loader turns the key
+// into a touch gesture instead. Main thread only.
+bool game_waiting_for_tap() {
+    static void* (*getInstance)(const void*);
+    static bool (*isReady)(void*, const void*);
+    static bool resolved = false;
+    if (!resolved) {
+        resolved = true;
+        *(void**)&getInstance = il2cpp_find_method("Assembly-CSharp.dll", "", "GameController", "get_instance", 0);
+        *(void**)&isReady = il2cpp_find_method("Assembly-CSharp.dll", "", "GameController", "IsReadyToStartGameWithTap", 0);
+    }
+    if (!getInstance || !isReady) return false;
+    void* gc = getInstance(nullptr);
+    return gc && isReady(gc, nullptr);
+}
+
 static void apply_desktop_tweaks() {
     *(void**)&icall_set_targetFrameRate = il2cpp_resolve_icall("UnityEngine.Application::set_targetFrameRate(System.Int32)");
     *(void**)&icall_get_targetFrameRate = il2cpp_resolve_icall("UnityEngine.Application::get_targetFrameRate()");

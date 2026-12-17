@@ -212,8 +212,11 @@ static EGLBoolean w_eglSwapBuffers(EGLDisplay d, EGLSurface s) {
         std::vector<uint8_t> px((size_t)w * h * 4);
         r_glReadPixels(0, 0, w, h, 0x1908 /*GL_RGBA*/, 0x1401 /*GL_UNSIGNED_BYTE*/, px.data());
         r_glBindFramebuffer(0x8CA8, prev);
-        write_bmp(shot, w, h, px.data());
-        LOGI("screenshot %dx%d -> %s (frame %llu)", w, h, shot, (unsigned long long)frames);
+        static int shotIndex = 0;
+        char path[512];
+        snprintf(path, sizeof path, shot, shotIndex++); // CR_SHOT may contain %d
+        write_bmp(path, w, h, px.data());
+        LOGI("screenshot %dx%d -> %s (frame %llu)", w, h, path, (unsigned long long)frames);
     }
     return r_eglSwapBuffers(d, s);
 }

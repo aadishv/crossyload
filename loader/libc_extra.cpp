@@ -382,22 +382,66 @@ static int b_getsockopt(int fd, int level, int opt, void* val, socklen_t* len) {
 
 // Darwin's mktime binary-searches with ~60 localtime calls; IL2CPP's timezone code
 // calls it in loops, which cost 20-40 ms hitches. Use timegm + the local offset.
+static int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+// UTC seconds for broken-down fields, normalizing out-of-range month/day/etc.
+static int64_t fields_to_utc(const struct tm* tm) {
+    int64_t mon = tm->tm_mon, year = tm->tm_year + 1900LL;
+    year += mon / 12; mon %= 12;
+    if (mon < 0) { mon += 12; year--; }
+    int64_t days = days_from_civil(year, (unsigned)mon + 1, 1) + (tm->tm_mday - 1);
+    return days * 86400 + tm->tm_hour * 3600LL + tm->tm_min * 60LL + tm->tm_sec;
+}
+// localtime_r with a per-hour cache (Darwin's checks the tz notify port every call)
+static void fast_localtime(time_t t, struct tm* out) {
+    struct Entry { int64_t hour; long off; int isdst; char zone[8]; };
+    static thread_local Entry cache[64];
+    int64_t hour = t / 3600;
+    Entry& e = cache[hour & 63];
+    if (e.hour != hour || e.zone[0] == 0) {
+        struct tm l;
+        localtime_r(&t, &l);
+        e.hour = hour; e.off = l.tm_gmtoff; e.isdst = l.tm_isdst;
+        snprintf(e.zone, sizeof e.zone, "%s", l.tm_zone ? l.tm_zone : "");
+        if (!e.zone[0]) e.zone[0] = '?';
+    }
+    time_t lt = t + e.off;
+    gmtime_r(&lt, out);
+    out->tm_gmtoff = e.off;
+    out->tm_isdst = e.isdst;
+    static thread_local char zone[8];
+    memcpy(zone, e.zone, 8);
+    out->tm_zone = zone;
+}
+// Darwin's mktime binary-searches with ~60 localtime calls and IL2CPP's timezone
+// code calls it in loops (20-40 ms hitches). Pure arithmetic + cached offsets.
 static time_t b_mktime(struct tm* tm) {
-    static thread_local long cachedOff = LONG_MIN;
-    if (cachedOff == LONG_MIN) { time_t now = time(nullptr); struct tm l; localtime_r(&now, &l); cachedOff = l.tm_gmtoff; }
+    static thread_local long lastOff = LONG_MIN;
+    if (lastOff == LONG_MIN) { struct tm l; fast_localtime(time(nullptr), &l); lastOff = l.tm_gmtoff; }
     int wantDst = tm->tm_isdst;
-    struct tm in = *tm;
-    in.tm_isdst = 0;
-    time_t utc = timegm(&in);
-    time_t t = utc - cachedOff;
+    int64_t utc = fields_to_utc(tm);
+    time_t t = utc - lastOff;
     struct tm lt;
-    localtime_r(&t, &lt);
-    if (lt.tm_gmtoff != cachedOff) { t = utc - lt.tm_gmtoff; localtime_r(&t, &lt); }
-    if (wantDst >= 0 && lt.tm_isdst != wantDst) { t += lt.tm_isdst ? 3600 : -3600; localtime_r(&t, &lt); }
-    cachedOff = lt.tm_gmtoff;
+    fast_localtime(t, &lt);
+    if (lt.tm_gmtoff != lastOff) { t = utc - lt.tm_gmtoff; fast_localtime(t, &lt); }
+    if (wantDst >= 0 && lt.tm_isdst != wantDst) { t += lt.tm_isdst ? 3600 : -3600; fast_localtime(t, &lt); }
+    lastOff = lt.tm_gmtoff;
     *tm = lt;
     return t;
 }
+static time_t b_timegm(struct tm* tm) {
+    time_t t = fields_to_utc(tm);
+    gmtime_r(&t, tm);
+    return t;
+}
+static struct tm* b_localtime_r(const time_t* t, struct tm* out) { fast_localtime(*t, out); return out; }
+static struct tm* b_localtime(const time_t* t) { static thread_local struct tm r; fast_localtime(*t, &r); return &r; }
 
 static mode_t b_umask_chk(mode_t m) { return umask(m); }
 static int b_inotify_init() { set_berrno(ENOSYS); return -1; }
@@ -408,6 +452,9 @@ void libc_extra_add(SymbolMap& m) {
     m["__umask_chk"] = (void*)b_umask_chk;
     m["mktime"] = (void*)b_mktime;
     m["timelocal"] = (void*)b_mktime;
+    m["timegm"] = (void*)b_timegm;
+    m["localtime_r"] = (void*)b_localtime_r;
+    m["localtime"] = (void*)b_localtime;
     m["setsockopt"] = (void*)b_setsockopt;
     m["getsockopt"] = (void*)b_getsockopt;
     m["inotify_init"] = (void*)b_inotify_init;
