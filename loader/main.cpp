@@ -18,6 +18,7 @@
 #include <pthread/qos.h>
 #include <chrono>
 #include <condition_variable>
+#include <dispatch/dispatch.h>
 #include <mutex>
 #include <vector>
 #include <set>
@@ -114,18 +115,16 @@ void hitch_profiler_start();
 void hitch_frame_begin();
 void hitch_frame_end();
 
-static std::mutex g_paceMutex;
-static std::condition_variable g_paceCv;
+// Input wakes the pacer early. A dispatch semaphore rather than
+// std::condition_variable: libc++ throws (and aborts the game thread) on any
+// unexpected pthread_cond_timedwait error, which was seen in the wild.
+static dispatch_semaphore_t g_paceSem = dispatch_semaphore_create(0);
 static std::atomic<bool> g_inputWake{false};
 static thread_local bool t_isGameThread = false;
 
 void frame_pacer_wake() {
     if (t_isGameThread) return;
-    {
-        std::lock_guard<std::mutex> g(g_paceMutex);
-        g_inputWake.store(true, std::memory_order_release);
-    }
-    g_paceCv.notify_one();
+    if (!g_inputWake.exchange(true, std::memory_order_acq_rel)) dispatch_semaphore_signal(g_paceSem);
 }
 
 // We drive frames ourselves (swap interval 0) so input is sampled immediately
@@ -152,14 +151,12 @@ static void game_thread() {
         auto now = clock::now();
         bool wokeEarly = false;
         if (now < next) {
-            std::unique_lock<std::mutex> lk(g_paceMutex);
             auto wakeAt = next - spinTail;
-            if (now < wakeAt) {
-                if (g_paceCv.wait_until(lk, wakeAt, [] { return g_inputWake.load(std::memory_order_acquire); })) {
-                    wokeEarly = true;
-                }
+            // Stale signals (already-consumed wakes) just cost one extra loop.
+            while (!(wokeEarly = g_inputWake.load(std::memory_order_acquire)) && (now = clock::now()) < wakeAt) {
+                int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(wakeAt - now).count();
+                dispatch_semaphore_wait(g_paceSem, dispatch_time(DISPATCH_TIME_NOW, ns));
             }
-            lk.unlock();
             if (wokeEarly) {
                 while (clock::now() < earliest) {
                     std::this_thread::sleep_until(earliest);
