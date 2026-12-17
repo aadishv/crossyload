@@ -107,6 +107,7 @@ static void mkdirs(const std::string& p) {
 }
 
 void il2cpp_set_target_fps(int fps);
+static double g_startSecs = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 void hitch_profiler_start();
 void hitch_frame_begin();
 void hitch_frame_end();
@@ -137,7 +138,7 @@ static void game_thread() {
         hitch_frame_end();
         if (!ok) break;
         auto dt = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
-        if (dt > 3.0 * 1000.0 / fps) LOGW("hitch: frame took %.1f ms", dt);
+        if (dt > 3.0 * 1000.0 / fps) LOGW("hitch: frame took %.1f ms (t=%.1fs)", dt, std::chrono::duration<double>(clock::now().time_since_epoch()).count() - g_startSecs);
     }
     LOGI("nativeRender returned false, quitting");
     window_request_quit();

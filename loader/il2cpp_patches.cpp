@@ -202,6 +202,15 @@ static void apply_desktop_tweaks() {
     *(void**)&icall_set_vSyncCount = il2cpp_resolve_icall("UnityEngine.QualitySettings::set_vSyncCount(System.Int32)");
     LOGI("icalls: set_targetFrameRate %p get %p vSync %p", (void*)icall_set_targetFrameRate, (void*)icall_get_targetFrameRate, (void*)icall_set_vSyncCount);
 
+    // The game logs hundreds of errors (e.g. "PurchaseType not available until store
+    // data has loaded", since there's no Play billing); Unity captures a managed stack
+    // trace for each, which was a big source of frame hitches. Turn traces off.
+    if (auto setTrace = (void (*)(int, int))il2cpp_resolve_icall("UnityEngine.Application::SetStackTraceLogType(UnityEngine.LogType,UnityEngine.StackTraceLogType)")) {
+        if (!getenv("CR_STACKTRACES"))
+            for (int type = 0; type <= 4; type++) setTrace(type, 0);
+        LOGI("log stack traces disabled");
+    }
+
     const char* ui = getenv("CR_UI_SCALE");
     g_uiScale = ui ? (float)atof(ui) : 0.7f;
     if (g_uiScale != 1.0f) {

@@ -5,6 +5,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <Cocoa/Cocoa.h>
 #include <thread>
+#include <algorithm>
 #include <chrono>
 #include <string>
 
@@ -12,6 +13,21 @@ HostWindow g_window;
 static SDL_Window* g_sdlWindow;
 static SDL_MetalView g_view;
 static std::atomic<bool> g_quit{false};
+static NSWindow* g_nsWindow;
+
+// Traffic lights fade out while you play with the keyboard and fade back in when
+// the mouse moves.
+static bool g_buttonsShown = true;
+static Uint64 g_lastMouseMove = 0;
+static void set_window_buttons(bool show) {
+    if (!g_nsWindow || show == g_buttonsShown) return;
+    g_buttonsShown = show;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+        ctx.duration = show ? 0.15 : 0.4;
+        for (NSWindowButton b : {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton})
+            [g_nsWindow standardWindowButton:b].animator.alphaValue = show ? 1.0 : 0.0;
+    } completionHandler:nil];
+}
 
 static void update_size() {
     int w, h;
@@ -42,6 +58,7 @@ bool window_create(int w, int h) {
         nsw.titlebarAppearsTransparent = YES;
         nsw.titleVisibility = NSWindowTitleHidden;
         nsw.backgroundColor = NSColor.blackColor;
+        g_nsWindow = nsw;
     }
     g_view = SDL_Metal_CreateView(g_sdlWindow);
     CAMetalLayer* layer = (__bridge CAMetalLayer*)SDL_Metal_GetLayer(g_view);
@@ -120,6 +137,11 @@ void window_run_event_loop() {
         }
         SDL_Event e;
         bool got = SDL_WaitEventTimeout(&e, scrolling ? 10 : 50);
+        if (g_buttonsShown && SDL_GetTicks() - g_lastMouseMove > 2000) {
+            float mx, my;
+            SDL_GetMouseState(&mx, &my);
+            if (my > 40) set_window_buttons(false); // keep them while hovering the title bar
+        }
         if (scrolling && SDL_GetTicks() - lastWheel > 120) {
             jni_post_touch(ACTION_UP, 0, sx, sy);
             scrolling = false;
@@ -162,11 +184,14 @@ void window_run_event_loop() {
             break;
         }
         case SDL_EVENT_MOUSE_MOTION:
+            g_lastMouseMove = SDL_GetTicks();
+            set_window_buttons(true);
             if (mouseDown) jni_post_touch(ACTION_MOVE, 0, e.motion.x * s, e.motion.y * s, e.motion.timestamp);
             break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP: {
             if (e.key.repeat) break;
+            if (e.type == SDL_EVENT_KEY_DOWN) g_lastMouseMove = std::min<Uint64>(g_lastMouseMove, SDL_GetTicks() - 1700);
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F && (e.key.mod & SDL_KMOD_GUI)) {
                 SDL_SetWindowFullscreen(g_sdlWindow, !(SDL_GetWindowFlags(g_sdlWindow) & SDL_WINDOW_FULLSCREEN));
                 break;

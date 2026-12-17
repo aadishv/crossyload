@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <climits>
+#include <CoreFoundation/CoreFoundation.h>
 #include <unistd.h>
 #include <mutex>
 #include <atomic>
@@ -405,10 +406,22 @@ static void fast_localtime(time_t t, struct tm* out) {
     int64_t hour = t / 3600;
     Entry& e = cache[hour & 63];
     if (e.hour != hour || e.zone[0] == 0) {
-        struct tm l;
-        localtime_r(&t, &l);
-        e.hour = hour; e.off = l.tm_gmtoff; e.isdst = l.tm_isdst;
-        snprintf(e.zone, sizeof e.zone, "%s", l.tm_zone ? l.tm_zone : "");
+        // CFTimeZone answers offset queries without Darwin libc's per-call tzset/getenv
+        static CFTimeZoneRef tz = CFTimeZoneCopyDefault();
+        CFAbsoluteTime at = (CFAbsoluteTime)t - kCFAbsoluteTimeIntervalSince1970;
+        e.hour = hour;
+        e.off = (long)CFTimeZoneGetSecondsFromGMT(tz, at);
+        e.isdst = CFTimeZoneIsDaylightSavingTime(tz, at) ? 1 : 0;
+        static char stdName[8], dstName[8];
+        static std::once_flag once;
+        std::call_once(once, [] {
+            time_t now = time(nullptr);
+            struct tm l;
+            localtime_r(&now, &l);
+            snprintf(stdName, sizeof stdName, "%s", tzname[0]);
+            snprintf(dstName, sizeof dstName, "%s", tzname[1]);
+        });
+        snprintf(e.zone, sizeof e.zone, "%s", e.isdst ? dstName : stdName);
         if (!e.zone[0]) e.zone[0] = '?';
     }
     time_t lt = t + e.off;
