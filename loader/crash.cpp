@@ -96,29 +96,37 @@ static uint64_t mono_now() { return std::chrono::duration_cast<std::chrono::nano
 void hitch_frame_begin() { g_frameStartNs = mono_now(); }
 void hitch_frame_end() { g_frameStartNs = 0; }
 
-static std::string sample_thread(mach_port_t th) {
+static std::string sample_thread(mach_port_t th, int maxFrames = 12) {
+    uintptr_t pcs[20];
+    int npcs = 0;
+    if (maxFrames > 18) maxFrames = 18;
     if (thread_suspend(th) != KERN_SUCCESS) return "?";
     arm_thread_state64_t st;
     mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
-    thread_get_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt);
-    char buf[256];
-    std::string line;
-    describe(arm_thread_state64_get_pc(st), buf, sizeof buf);
-    line += buf;
-    describe(arm_thread_state64_get_lr(st), buf, sizeof buf);
-    line += " <- "; line += buf;
-    uintptr_t fp = arm_thread_state64_get_fp(st);
-    for (int i = 0; i < 10 && fp && !(fp & 7); i++) {
-        uintptr_t frame[2];
-        mach_vm_size_t got = 0;
-        if (mach_vm_read_overwrite(mach_task_self(), fp, 16, (mach_vm_address_t)frame, &got) != KERN_SUCCESS) break;
-        if (!frame[1]) break;
-        describe(frame[1], buf, sizeof buf);
-        line += " <- "; line += buf;
-        if (frame[0] <= fp) break;
-        fp = frame[0];
+    kern_return_t kr = thread_get_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt);
+    if (kr == KERN_SUCCESS) {
+        pcs[npcs++] = arm_thread_state64_get_pc(st);
+        pcs[npcs++] = arm_thread_state64_get_lr(st);
+        uintptr_t fp = arm_thread_state64_get_fp(st);
+        for (int i = 0; i < maxFrames && fp && !(fp & 7); i++) {
+            uintptr_t frame[2];
+            mach_vm_size_t got = 0;
+            if (mach_vm_read_overwrite(mach_task_self(), fp, 16, (mach_vm_address_t)frame, &got) != KERN_SUCCESS || got != 16) break;
+            if (!frame[1]) break;
+            pcs[npcs++] = frame[1];
+            if (frame[0] <= fp) break;
+            fp = frame[0];
+        }
     }
     thread_resume(th);
+    if (npcs == 0) return "?";
+    char buf[256];
+    std::string line;
+    for (int i = 0; i < npcs; i++) {
+        describe(pcs[i], buf, sizeof buf);
+        if (i) line += " <- ";
+        line += buf;
+    }
     return line;
 }
 
@@ -153,35 +161,12 @@ void hitch_profiler_start() {
             if (dt < 20000000ull) continue;
             if (start != lastFrame) { lastFrame = start; samples = 0; }
             if (samples++ >= 6) continue;
-            if (thread_suspend(g_mainThread) != KERN_SUCCESS) continue;
-            arm_thread_state64_t st;
-            mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
-            thread_get_state(g_mainThread, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt);
-            char buf[256];
-            std::string line;
-            describe(arm_thread_state64_get_pc(st), buf, sizeof buf);
-            line += buf;
-            uintptr_t fp = arm_thread_state64_get_fp(st);
-            describe(arm_thread_state64_get_lr(st), buf, sizeof buf);
-            line += " <- "; line += buf;
-            for (int i = 0; i < 14 && fp && !(fp & 7); i++) {
-                uintptr_t frame[2];
-                mach_vm_size_t got = 0;
-                if (mach_vm_read_overwrite(mach_task_self(), fp, 16, (mach_vm_address_t)frame, &got) != KERN_SUCCESS) break;
-                uintptr_t ret = frame[1];
-                if (!ret) break;
-                describe(ret, buf, sizeof buf);
-                line += " <- "; line += buf;
-                uintptr_t next = frame[0];
-                if (next <= fp) break;
-                fp = next;
-            }
-            thread_resume(g_mainThread);
+            std::string line = sample_thread(g_mainThread, 14);
             fprintf(stderr, "[hitch %.0fms] %s\n", dt / 1e6, line.c_str());
             static mach_port_t gfx = MACH_PORT_NULL;
             if (!gfx) gfx = find_thread("UnityGfxDeviceWorker");
-            if (gfx && line.find("futex_wait") != std::string::npos)
-                fprintf(stderr, "    [gfx] %s\n", sample_thread(gfx).c_str());
+            if (gfx && (line.find("futex_wait") != std::string::npos || line.find("sem_wait") != std::string::npos || line.find("psynch") != std::string::npos))
+                fprintf(stderr, "    [gfx] %s\n", sample_thread(gfx, 12).c_str());
         }
     }).detach();
 }

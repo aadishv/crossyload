@@ -4,8 +4,15 @@
 
 #include <mcpelauncher/linker.h>
 #include <dlfcn.h>
+#include <dirent.h>
 #include <cstring>
 #include <vector>
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <sys/stat.h>
 #include <chrono>
 
@@ -33,10 +40,18 @@ static EGLDisplay (*r_eglGetPlatformDisplayEXT)(EGLenum, void*, const EGLint*);
 static EGLSurface (*r_eglCreateWindowSurface)(EGLDisplay, EGLConfig, void*, const EGLint*);
 static EGLBoolean (*r_eglChooseConfig)(EGLDisplay, const EGLint*, EGLConfig*, EGLint, EGLint*);
 static EGLContext (*r_eglCreateContext)(EGLDisplay, EGLConfig, EGLContext, const EGLint*);
+static EGLBoolean (*r_eglMakeCurrent)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+static EGLBoolean (*r_eglDestroyContext)(EGLDisplay, EGLContext);
+static EGLBoolean (*r_eglReleaseThread)();
 static EGLint (*r_eglGetError)();
 static EGLBoolean (*r_eglSwapInterval)(EGLDisplay, EGLint);
+static unsigned (*r_glCreateProgram)();
+static void (*r_glDeleteProgram)(unsigned);
+static void (*r_glProgramBinary)(unsigned, unsigned, const void*, int);
+static void (*r_glGetProgramiv)(unsigned, unsigned, int*);
 
 static EGLDisplay g_display;
+static EGLConfig g_contextConfig;
 
 // Persistent shader cache: ANGLE translates GLSL -> MSL and builds Metal
 // pipelines on first use, which stutters the first time each effect appears.
@@ -141,6 +156,7 @@ static EGLContext w_eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext share
     auto a = filter_attribs(attribs, "eglCreateContext");
     EGLContext ctx = r_eglCreateContext(d, c, share, a.data());
     LOGI("eglCreateContext -> %p err=%x", ctx, ctx ? 0x3000 : r_eglGetError());
+    if (ctx && !g_contextConfig) g_contextConfig = c;
     return ctx;
 }
 
@@ -195,7 +211,93 @@ static void write_bmp(const char* path, int w, int h, const uint8_t* rgba) {
     fclose(f);
 }
 
+// Background prewarm of Unity's cached ANGLE program binaries (UnityShaderCache):
+// Unity loads them lazily on first render, where ANGLE compiles MSL -> Metal AIR
+// synchronously on UnityGfxDeviceWorker (~40-115 ms per program when Metal's disk
+// cache misses). Loading them in parallel on surfaceless EGL contexts during the
+// splash screen populates both ANGLE's display-wide MTLLibrary cache and macOS's
+// Metal compiler cache before the title screen renders.
+static void start_shader_prewarm() {
+    if (getenv("CR_NO_SHADER_PREWARM")) return;
+    if (!g_display || !g_contextConfig || !r_eglCreateContext || !r_eglMakeCurrent || !r_eglDestroyContext ||
+        !r_glCreateProgram || !r_glDeleteProgram || !r_glProgramBinary || !r_glGetProgramiv) return;
+    std::thread([] {
+        pthread_setname_np("shader-prewarm");
+        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+        auto t0 = std::chrono::steady_clock::now();
+        std::string dir = paths::extDir + "/cache/UnityShaderCache";
+        DIR* d = opendir(dir.c_str());
+        if (!d) return;
+        struct CacheFile { time_t mtime; off_t size; std::string path; };
+        std::vector<CacheFile> files;
+        while (auto* ent = readdir(d)) {
+            if (ent->d_name[0] == '.' || strcmp(ent->d_name, "version") == 0) continue;
+            std::string p = dir + "/" + ent->d_name;
+            struct stat st{};
+            if (stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 12 && st.st_size < 16 * 1024 * 1024)
+                files.push_back({st.st_mtime, st.st_size, std::move(p)});
+        }
+        closedir(d);
+        if (files.empty()) return;
+        // Compile oldest/smallest first so the most recently used & largest URP
+        // shaders finish last and stay hot at the MRU head of ANGLE's MTLLibrary cache.
+        std::sort(files.begin(), files.end(), [](const CacheFile& a, const CacheFile& b) {
+            if (a.mtime != b.mtime) return a.mtime < b.mtime;
+            return a.size < b.size;
+        });
+        size_t nthreads = std::min<size_t>(4, files.size());
+        std::atomic<size_t> nextIdx{0};
+        std::atomic<int> okCount{0};
+        std::vector<std::thread> workers;
+        workers.reserve(nthreads);
+        for (size_t w = 0; w < nthreads; w++) {
+            workers.emplace_back([&, w] {
+                char nm[32];
+                snprintf(nm, sizeof nm, "shader-prewarm-%zu", w);
+                pthread_setname_np(nm);
+                pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+                const EGLint attribs[] = {0x3098 /*EGL_CONTEXT_CLIENT_VERSION*/, 3, EGL_NONE};
+                EGLContext ctx = r_eglCreateContext(g_display, g_contextConfig, nullptr, attribs);
+                if (!ctx) return;
+                if (!r_eglMakeCurrent(g_display, nullptr, nullptr, ctx)) {
+                    r_eglDestroyContext(g_display, ctx);
+                    return;
+                }
+                std::vector<uint8_t> buf;
+                for (;;) {
+                    size_t idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                    if (idx >= files.size()) break;
+                    FILE* f = fopen(files[idx].path.c_str(), "rb");
+                    if (!f) continue;
+                    size_t sz = (size_t)files[idx].size;
+                    buf.resize(sz);
+                    size_t got = fread(buf.data(), 1, sz, f);
+                    fclose(f);
+                    if (got <= 12) continue;
+                    uint32_t fmt = 0;
+                    memcpy(&fmt, buf.data(), 4);
+                    unsigned prog = r_glCreateProgram();
+                    if (!prog) continue;
+                    r_glProgramBinary(prog, fmt, buf.data() + 12, (int)(got - 12));
+                    int linked = 0;
+                    r_glGetProgramiv(prog, 0x8B82 /*GL_LINK_STATUS*/, &linked);
+                    if (linked) okCount.fetch_add(1, std::memory_order_relaxed);
+                    r_glDeleteProgram(prog);
+                }
+                r_eglMakeCurrent(g_display, nullptr, nullptr, nullptr);
+                r_eglDestroyContext(g_display, ctx);
+                if (r_eglReleaseThread) r_eglReleaseThread();
+            });
+        }
+        for (auto& t : workers) t.join();
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        LOGI("shader prewarm: %d/%zu cached programs in %.1f ms (%zu threads)", okCount.load(), files.size(), ms, nthreads);
+    }).detach();
+}
+
 static EGLBoolean w_eglSwapBuffers(EGLDisplay d, EGLSurface s) {
+    static std::once_flag prewarmOnce;
+    std::call_once(prewarmOnce, start_shader_prewarm);
     static const char* shot = getenv("CR_SHOT");
     static double every = getenv("CR_SHOT_SECS") ? atof(getenv("CR_SHOT_SECS")) : 3.0;
     static auto last = std::chrono::steady_clock::now();
@@ -242,7 +344,10 @@ void egl_gles_register(const std::string& angleDir) {
 #define R(lib, name) *(void**)&r_##name = dlsym(lib, #name)
     R(g_egl, eglGetProcAddress); R(g_egl, eglGetPlatformDisplay); R(g_egl, eglGetPlatformDisplayEXT);
     R(g_egl, eglCreateWindowSurface); R(g_egl, eglChooseConfig); R(g_egl, eglCreateContext); R(g_egl, eglGetError);
+    R(g_egl, eglMakeCurrent); R(g_egl, eglDestroyContext); R(g_egl, eglReleaseThread);
     R(g_egl, eglSwapBuffers); R(g_egl, eglQuerySurface); R(g_egl, eglSwapInterval);
+    R(g_gles, glCreateProgram); R(g_gles, glDeleteProgram);
+    R(g_gles, glProgramBinary); R(g_gles, glGetProgramiv);
     R(g_gles, glReadPixels); R(g_gles, glGetIntegerv); R(g_gles, glBindFramebuffer);
     R(g_gles, glBlitFramebuffer); R(g_gles, glBlitFramebufferANGLE); R(g_gles, glBlitFramebufferNV);
     R(g_gles, glTexSubImage3D); R(g_gles, glTexSubImage3DOES); R(g_gles, glClearTexSubImageEXT);
