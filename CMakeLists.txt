@@ -36,8 +36,9 @@ add_executable(crossyloader
     loader/zip.cpp
     loader/crash.cpp
     loader/il2cpp_patches.cpp
+    loader/remote_config.cpp
 )
 target_include_directories(crossyloader PRIVATE loader)
-target_link_libraries(crossyloader PRIVATE linker libc-shim logger baron jnivm minecraft-imported-symbols SDL3::SDL3 z
+target_link_libraries(crossyloader PRIVATE linker libc-shim logger baron jnivm minecraft-imported-symbols SDL3::SDL3 z curl
     "-framework Cocoa" "-framework Security" "-framework CoreFoundation" "-framework QuartzCore" "-framework Metal")
 target_compile_definitions(crossyloader PRIVATE GAME_ROOT="${CMAKE_SOURCE_DIR}/game")

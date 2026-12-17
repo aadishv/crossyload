@@ -180,6 +180,7 @@ static void make_fake_fs(const std::string& root) {
 }
 
 void crash_install();
+void remote_config_start();
 
 int main(int argc, char** argv) {
     if (!getenv("CR_NO_CRASH_HANDLER")) crash_install();
@@ -233,6 +234,7 @@ int main(int argc, char** argv) {
     if (!window_create(ww, wh)) return 1;
     load_libraries();
     jni_init();
+    remote_config_start();
 
     std::thread(game_thread).detach();
 

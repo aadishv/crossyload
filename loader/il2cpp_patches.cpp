@@ -9,6 +9,8 @@
 #include <pthread.h>
 #include <cstring>
 #include <vector>
+#include <map>
+#include <string>
 #include <sys/mman.h>
 #include <cstdlib>
 
@@ -26,6 +28,14 @@ static Il2CppClass* (*il2cpp_class_from_name)(const Il2CppImage*, const char*, c
 static const MethodInfo* (*il2cpp_class_get_method_from_name)(Il2CppClass*, const char*, int);
 static void* (*il2cpp_resolve_icall)(const char*);
 static const MethodInfo* (*il2cpp_class_get_methods)(Il2CppClass*, void**);
+struct Il2CppObject;
+struct Il2CppString;
+static Il2CppString* (*il2cpp_string_new)(const char*);
+static const char16_t* (*il2cpp_string_chars)(Il2CppString*);
+static int32_t (*il2cpp_string_length)(Il2CppString*);
+static Il2CppObject* (*il2cpp_array_new)(Il2CppClass*, uintptr_t);
+static Il2CppClass* (*il2cpp_object_get_class)(Il2CppObject*);
+static Il2CppObject* (*il2cpp_runtime_invoke)(const MethodInfo*, void*, void**, Il2CppObject**);
 static const char* (*il2cpp_method_get_name)(const MethodInfo*);
 
 enum class PatchKind { Ret, Ret0, Ret1 };
@@ -141,6 +151,108 @@ void* hook_function(void* target, void* replacement) {
     return tramp;
 }
 
+// Point a managed method at a native replacement (absolute jump, no trampoline).
+static bool replace_function(void* target, void* fn) {
+    if (!target) return false;
+    uint32_t jump[4] = {0x58000050, 0xD61F0200, 0, 0};
+    uint64_t f = (uint64_t)fn;
+    memcpy(&jump[2], &f, 8);
+    return write_code(target, jump, 4);
+}
+
+static const MethodInfo* find_method_info(const char* image, const char* ns, const char* klass, const char* method, int argc) {
+    auto img = find_image(image);
+    auto k = img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
+    return k ? il2cpp_class_get_method_from_name(k, method, argc) : nullptr;
+}
+
+static Il2CppObject* invoke(const MethodInfo* m, void* self, void** args) {
+    if (!m) return nullptr;
+    Il2CppObject* exc = nullptr;
+    Il2CppObject* r = il2cpp_runtime_invoke(m, self, args, &exc);
+    if (exc) LOGW("managed exception invoking method %p", (void*)m);
+    return r;
+}
+
+static std::string utf8(Il2CppString* s) {
+    std::string out;
+    if (!s) return out;
+    const char16_t* c = il2cpp_string_chars(s);
+    for (int i = 0, n = il2cpp_string_length(s); i < n; i++) out += c[i] < 0x80 ? (char)c[i] : '?';
+    return out;
+}
+
+// ---------------------------------------------------------------- remote config
+// Replaces HipsterWhale's FirebaseRemoteConfigProvider so it is fed from
+// remote_config.cpp (REST fetch) instead of the Firebase SDK.
+std::map<std::string, std::string> remote_config_entries(int waitMs);
+bool remote_config_get(const std::string& key, std::string& out);
+
+static Il2CppObject* completed_task() {
+    static const MethodInfo* m = find_method_info("mscorlib.dll", "System.Threading.Tasks", "Task", "get_CompletedTask", 0);
+    return m ? invoke(m, nullptr, nullptr) : nullptr;
+}
+
+static Il2CppObject* hk_rc_InitialiseAsync(char* self, const void*) {
+    auto entries = remote_config_entries(4000);
+    static const MethodInfo* isForEnv = find_method_info("HWRemoteConfig.Firebase.dll", "HipsterWhale.RemoteConfig.Firebase", "FirebaseRemoteConfigUtils", "IsEntryForEnvironment", 2);
+    static const MethodInfo* parseAddr = find_method_info("HWRemoteConfig.Firebase.dll", "HipsterWhale.RemoteConfig.Firebase", "FirebaseRemoteConfigUtils", "ParseAddress", 2);
+    static const MethodInfo* getEnv = find_method_info("HWRemoteConfig.dll", "HipsterWhale.RemoteConfig", "RemoteConfigManager", "get_Environment", 0);
+    static const MethodInfo* onInit = find_method_info("HWRemoteConfig.dll", "HipsterWhale.RemoteConfig", "RemoteConfigManager", "OnProviderInitialised", 1);
+    static const MethodInfo* onData = find_method_info("HWRemoteConfig.dll", "HipsterWhale.RemoteConfig", "RemoteConfigManager", "OnDataAvailable", 2);
+    if (!isForEnv || !parseAddr || !getEnv) LOGW("remote config: helpers missing (%p %p %p)", (void*)isForEnv, (void*)parseAddr, (void*)getEnv);
+    Il2CppObject* list = *(Il2CppObject**)(self + 0x50); // m_Addresses
+    const MethodInfo* add = list ? il2cpp_class_get_method_from_name(il2cpp_object_get_class(list), "Add", 1) : nullptr;
+    int env = 0;
+    if (getEnv) if (auto boxed = invoke(getEnv, nullptr, nullptr)) env = *(int*)((char*)boxed + 0x10);
+    int added = 0;
+    for (auto& e : entries) {
+        Il2CppString* key = il2cpp_string_new(e.first.c_str());
+        void* a1[] = {key, &env};
+        auto ok = isForEnv ? invoke(isForEnv, nullptr, a1) : nullptr;
+        if (!isForEnv) continue;
+        if (!ok || !*(bool*)((char*)ok + 0x10)) continue;
+        Il2CppString* addr = nullptr;
+        void* a2[] = {key, &addr};
+        auto parsed = parseAddr ? invoke(parseAddr, nullptr, a2) : nullptr;
+        if (!parsed || !*(bool*)((char*)parsed + 0x10) || !addr) continue;
+        if (add) { void* a3[] = {addr}; invoke(add, list, a3); added++; }
+    }
+    *(bool*)(self + 0x27) = false;          // m_Initialising
+    *(bool*)(self + 0x28) = true;           // m_Initialised
+    *(int*)(self + 0x2C) = 1;               // m_CompletedFetchCount
+    *(Il2CppObject**)(self + 0x38) = (Il2CppObject*)self; // m_Firebase: any non-null receiver for GetValue
+    LOGI("remote config provider: %d addresses for env %d (%zu entries)", added, env, entries.size());
+    void* p1[] = {self};
+    if (onInit) invoke(onInit, nullptr, p1);
+    int source = 2; // DataSource.Remote
+    void* p2[] = {self, &source};
+    if (onData) invoke(onData, nullptr, p2);
+    return completed_task();
+}
+
+static Il2CppObject* hk_rc_TryRefreshAsync(char*, const void*) { return completed_task(); }
+
+struct ConfigValueRet { Il2CppObject* data; int64_t source; };
+static ConfigValueRet hk_rc_GetValue(void*, Il2CppString* key, const void*) {
+    static Il2CppClass* byteClass = [] {
+        auto img = find_image("mscorlib.dll");
+        return img ? il2cpp_class_from_name(img, "System", "Byte") : nullptr;
+    }();
+    std::string v;
+    bool found = remote_config_get(utf8(key), v);
+    Il2CppObject* arr = il2cpp_array_new(byteClass, v.size());
+    memcpy((char*)arr + 0x20, v.data(), v.size());
+    return {arr, found ? 2 : 0}; // ValueSource.RemoteValue / StaticValue
+}
+
+static void install_remote_config() {
+    bool ok = replace_function(il2cpp_find_method("HWRemoteConfig.Firebase.dll", "HipsterWhale.RemoteConfig.Firebase", "FirebaseRemoteConfigProvider", "InitialiseAsync", 0), (void*)hk_rc_InitialiseAsync)
+           && replace_function(il2cpp_find_method("HWRemoteConfig.Firebase.dll", "HipsterWhale.RemoteConfig.Firebase", "FirebaseRemoteConfigProvider", "TryRefreshAsync", 0), (void*)hk_rc_TryRefreshAsync)
+           && replace_function(il2cpp_find_method("Firebase.RemoteConfig.dll", "Firebase.RemoteConfig", "FirebaseRemoteConfig", "GetValue", 1), (void*)hk_rc_GetValue);
+    LOGI("remote config provider replaced: %s", ok ? "ok" : "FAILED");
+}
+
 // ---------------------------------------------------------------- desktop tweaks
 
 // UI scale: uGUI canvases scale with screen size, which on a large landscape
@@ -245,6 +357,7 @@ static void patch_all_named(const char* image, const char* ns, const char* klass
 
 static void apply_patches() {
     apply_desktop_tweaks();
+    install_remote_config();
     // Every analytics event otherwise throws (and logs) a TypeInitializationException,
     // which costs milliseconds and caused visible hitches during play.
     patch_all_named("Firebase.Analytics.dll", "Firebase.Analytics", "FirebaseAnalytics", {"LogEvent", "SetUserProperty", "SetUserId", "SetAnalyticsCollectionEnabled", "SetSessionTimeoutDuration", "SetConsent", "SetDefaultEventParameters", "ResetAnalyticsData", "InitiateOnDeviceConversionMeasurement"});
@@ -292,6 +405,8 @@ void il2cpp_preload() {
     R(il2cpp_domain_get); R(il2cpp_domain_get_assemblies); R(il2cpp_assembly_get_image);
     R(il2cpp_image_get_name); R(il2cpp_class_from_name); R(il2cpp_class_get_method_from_name); R(il2cpp_resolve_icall);
     R(il2cpp_class_get_methods); R(il2cpp_method_get_name);
+    R(il2cpp_string_new); R(il2cpp_string_chars); R(il2cpp_string_length); R(il2cpp_array_new);
+    R(il2cpp_object_get_class); R(il2cpp_runtime_invoke);
     R(il2cpp_gc_is_incremental); R(il2cpp_gc_get_heap_size); R(il2cpp_gc_get_used_size); R(il2cpp_gc_get_max_time_slice_ns);
 #undef R
     LOGI("libil2cpp preloaded, il2cpp_init hooked (orig %p)", g_hooks[0].value);
