@@ -60,6 +60,10 @@ static const ManagedPatch kPatches[] = {
     {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "SetUserId", 1, PatchKind::Ret, "firebase"},
     {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "set_IsCrashlyticsCollectionEnabled", 1, PatchKind::Ret, "firebase"},
     {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "Initialize", 0, PatchKind::Ret, "firebase"},
+    // Every character counts as unlocked and purchased (incl. the IAP-only modes
+    // like Slippy Penguin's Slip & Slide, which can't be bought without Play billing).
+    {"Assembly-CSharp.dll", "", "Character", "IsUnlocked", 0, PatchKind::Ret1, "unlock all"},
+    {"Assembly-CSharp.dll", "", "Character", "IsPurchased", 0, PatchKind::Ret1, "unlock all"},
 };
 
 static const Il2CppImage* find_image(const char* name) {
@@ -283,35 +287,6 @@ static void install_no_selection_highlights() {
         LOGW("could not hook UIVisualsController.UpdateVisuals (%p)", m);
 }
 
-// Slip & Slide is Slippy Penguin's mode (character 171), an IAP we can't buy
-// without Play billing. Report it as unlocked and purchased; the save is untouched.
-static Il2CppString* (*Character_get_id)(void*, const void*);
-static bool (*orig_Character_IsUnlocked)(void*, const void*);
-static bool (*orig_Character_IsPurchased)(void*, const void*);
-static bool is_gifted_character(void* character) {
-    static void* known[8];
-    for (void* k : known) if (k == character) return true;
-    Il2CppString* id = Character_get_id(character, nullptr);
-    if (!id || il2cpp_string_length(id) != 3) return false;
-    const char16_t* c = il2cpp_string_chars(id);
-    if (!(c[0] == u'1' && c[1] == u'7' && c[2] == u'1')) return false;
-    for (void*& k : known) if (!k) { k = character; break; }
-    return true;
-}
-static bool hook_Character_IsUnlocked(void* self, const void* mi) { return orig_Character_IsUnlocked(self, mi) || is_gifted_character(self); }
-static bool hook_Character_IsPurchased(void* self, const void* mi) { return orig_Character_IsPurchased(self, mi) || is_gifted_character(self); }
-
-static void install_character_unlocks() {
-    *(void**)&Character_get_id = il2cpp_find_method("Assembly-CSharp.dll", "", "Character", "get_id", 0);
-    void* unl = il2cpp_find_method("Assembly-CSharp.dll", "", "Character", "IsUnlocked", 0);
-    void* pur = il2cpp_find_method("Assembly-CSharp.dll", "", "Character", "IsPurchased", 0);
-    bool ok = Character_get_id && unl && pur
-           && (*(void**)&orig_Character_IsUnlocked = hook_function(unl, (void*)hook_Character_IsUnlocked))
-           && (*(void**)&orig_Character_IsPurchased = hook_function(pur, (void*)hook_Character_IsPurchased));
-    if (ok) LOGI("Slippy Penguin (Slip & Slide) unlocked");
-    else LOGW("could not hook Character unlock checks (%p %p %p)", (void*)Character_get_id, unl, pur);
-}
-
 static void (*icall_set_targetFrameRate)(int);
 static int (*icall_get_targetFrameRate)();
 static void (*icall_set_vSyncCount)(int);
@@ -417,7 +392,6 @@ static void apply_patches() {
     apply_desktop_tweaks();
     install_remote_config();
     if (!getenv("CR_SELECTION_HIGHLIGHTS")) install_no_selection_highlights();
-    install_character_unlocks();
     // Every analytics event otherwise throws (and logs) a TypeInitializationException,
     // which costs milliseconds and caused visible hitches during play.
     patch_all_named("Firebase.Analytics.dll", "Firebase.Analytics", "FirebaseAnalytics", {"LogEvent", "SetUserProperty", "SetUserId", "SetAnalyticsCollectionEnabled", "SetSessionTimeoutDuration", "SetConsent", "SetDefaultEventParameters", "ResetAnalyticsData", "InitiateOnDeviceConversionMeasurement"});
