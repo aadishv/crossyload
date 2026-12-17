@@ -13,6 +13,7 @@
 #include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <time.h>
 #include <climits>
 #include <CoreFoundation/CoreFoundation.h>
@@ -461,6 +462,60 @@ static int b_inotify_init() { set_berrno(ENOSYS); return -1; }
 static int b_inotify_add_watch(int, const char*, uint32_t) { set_berrno(ENOSYS); return -1; }
 static int b_pthread_attr_getguardsize(const void*, size_t* s) { *s = 4096; return 0; }
 
+// Boehm GC's incremental GC_stop_func calls clock() every 4 mark steps. Darwin's
+// clock() issues a getrusage() syscall (~375ns) and sums CPU across all threads;
+// mach_absolute_time() in microseconds (CLOCKS_PER_SEC = 1e6 on both Android and
+// Darwin) is a ~9ns userspace read and accurately bounds the 3ms wall slice.
+static clock_t b_clock() {
+    static const mach_timebase_info_data_t tb = [] {
+        mach_timebase_info_data_t d{};
+        mach_timebase_info(&d);
+        return d;
+    }();
+    static const uint64_t t0 = mach_absolute_time();
+    uint64_t dt = mach_absolute_time() - t0;
+    return (clock_t)(((__uint128_t)dt * tb.numer / tb.denom) / 1000ULL);
+}
+
+// libc-shim stubs getauxval to 0, forcing libil2cpp/libunity outline atomics onto
+// LL/SC loops instead of ARMv8.1 LSE (cas/swp/ldadd) and hiding AES/CRC32/DotProd.
+static unsigned long compute_arm64_hwcap() {
+    auto has = [](const char* name) -> bool {
+        int v = 0;
+        size_t sz = sizeof v;
+        return sysctlbyname(name, &v, &sz, nullptr, 0) == 0 && v != 0;
+    };
+    unsigned long cap = (1UL << 0) | (1UL << 1); // HWCAP_FP | HWCAP_ASIMD
+    if (has("hw.optional.arm.FEAT_AES"))     cap |= 1UL << 3;
+    if (has("hw.optional.arm.FEAT_PMULL"))   cap |= 1UL << 4;
+    if (has("hw.optional.arm.FEAT_SHA1"))    cap |= 1UL << 5;
+    if (has("hw.optional.arm.FEAT_SHA256"))  cap |= 1UL << 6;
+    if (has("hw.optional.arm.FEAT_CRC32") || has("hw.optional.armv8_crc32")) cap |= 1UL << 7;
+    if (has("hw.optional.arm.FEAT_LSE"))     cap |= 1UL << 8;  // HWCAP_ATOMICS
+    if (has("hw.optional.arm.FEAT_FP16"))    cap |= (1UL << 9) | (1UL << 10);
+    if (has("hw.optional.arm.FEAT_RDM"))     cap |= 1UL << 12;
+    if (has("hw.optional.arm.FEAT_JSCVT"))   cap |= 1UL << 13;
+    if (has("hw.optional.arm.FEAT_FCMA"))    cap |= 1UL << 14;
+    if (has("hw.optional.arm.FEAT_LRCPC"))   cap |= 1UL << 15;
+    if (has("hw.optional.arm.FEAT_DPB"))     cap |= 1UL << 16; // HWCAP_DCPOP
+    if (has("hw.optional.arm.FEAT_SHA3"))    cap |= 1UL << 17;
+    if (has("hw.optional.arm.FEAT_DotProd")) cap |= 1UL << 20; // HWCAP_ASIMDDP
+    if (has("hw.optional.arm.FEAT_SHA512"))  cap |= 1UL << 21;
+    if (has("hw.optional.arm.FEAT_FHM"))     cap |= 1UL << 23; // HWCAP_ASIMDFHM
+    if (has("hw.optional.arm.FEAT_LRCPC2"))  cap |= 1UL << 26; // HWCAP_ILRCPC
+    if (has("hw.optional.arm.FEAT_FlagM"))   cap |= 1UL << 27;
+    return cap;
+}
+static unsigned long b_getauxval(unsigned long type) {
+    static const unsigned long hwcap = compute_arm64_hwcap();
+    switch (type) {
+    case 6:  return (unsigned long)getpagesize(); // AT_PAGESZ
+    case 16: return hwcap;                        // AT_HWCAP
+    case 26: return 0;                            // AT_HWCAP2
+    default: set_berrno(ENOENT); return 0;
+    }
+}
+
 void libc_extra_add(SymbolMap& m) {
     m["__umask_chk"] = (void*)b_umask_chk;
     m["mktime"] = (void*)b_mktime;
@@ -504,6 +559,8 @@ void libc_extra_add(SymbolMap& m) {
     m["flock"] = (void*)b_flock;
     m["div"] = (void*)(div_t (*)(int, int))::div;
     m["futimens"] = (void*)::futimens;
+    m["clock"] = (void*)b_clock;
+    m["getauxval"] = (void*)b_getauxval;
     if (m.count("fseeko")) m["fseeko64"] = m["fseeko"];
     if (m.count("ftello")) m["ftello64"] = m["ftello"];
 }
