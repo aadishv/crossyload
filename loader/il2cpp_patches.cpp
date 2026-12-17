@@ -263,6 +263,26 @@ static void hook_SetScaleFactor(void* self, float f, const void* mi) {
     orig_SetScaleFactor(self, f * g_uiScale, mi);
 }
 
+// Keyboard arrows drive the game's controller navigation, which marks a button
+// "selected" and draws a red selection border around it. Render every button
+// as unselected (the selection itself, and Enter/Space on it, still work).
+static void (*orig_VisualsController_UpdateVisuals)(char*, const void*);
+static void hook_VisualsController_UpdateVisuals(char* self, const void* mi) {
+    bool& selected = *(bool*)(self + 0x51); // UIVisualsController.m_IsSelected
+    bool was = selected;
+    selected = false;
+    orig_VisualsController_UpdateVisuals(self, mi);
+    selected = was;
+}
+
+static void install_no_selection_highlights() {
+    void* m = il2cpp_find_method("Assembly-CSharp.dll", "HipsterWhale.CrossyRoad.UI", "UIVisualsController", "UpdateVisuals", 0);
+    if (m && (*(void**)&orig_VisualsController_UpdateVisuals = hook_function(m, (void*)hook_VisualsController_UpdateVisuals)))
+        LOGI("button selection highlights disabled");
+    else
+        LOGW("could not hook UIVisualsController.UpdateVisuals (%p)", m);
+}
+
 static void (*icall_set_targetFrameRate)(int);
 static int (*icall_get_targetFrameRate)();
 static void (*icall_set_vSyncCount)(int);
@@ -367,6 +387,7 @@ static void patch_all_named(const char* image, const char* ns, const char* klass
 static void apply_patches() {
     apply_desktop_tweaks();
     install_remote_config();
+    if (!getenv("CR_SELECTION_HIGHLIGHTS")) install_no_selection_highlights();
     // Every analytics event otherwise throws (and logs) a TypeInitializationException,
     // which costs milliseconds and caused visible hitches during play.
     patch_all_named("Firebase.Analytics.dll", "Firebase.Analytics", "FirebaseAnalytics", {"LogEvent", "SetUserProperty", "SetUserId", "SetAnalyticsCollectionEnabled", "SetSessionTimeoutDuration", "SetConsent", "SetDefaultEventParameters", "ResetAnalyticsData", "InitiateOnDeviceConversionMeasurement"});
