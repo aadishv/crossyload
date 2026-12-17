@@ -1,0 +1,449 @@
+// bionic libc pieces libc-shim lacks: real signal translation (needed for Boehm GC
+// stop-the-world), semaphores with sem_getvalue, statfs, getpwuid, misc.
+#include "common.h"
+#include "../deps/libc-shim/src/errno.h" // libc-shim internal
+
+#include <os/os_sync_wait_on_address.h>
+#include <mach/mach_time.h>
+#include <pthread.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <climits>
+#include <unistd.h>
+#include <mutex>
+#include <atomic>
+#include <sched.h>
+
+using shim::bionic::update_errno;
+static void set_berrno(int hostErr) { errno = hostErr; update_errno(); }
+
+// ------------------------------------------------------------------ signals
+
+// Linux signal number -> Darwin signal number (0 = no equivalent).
+static const int kL2D[65] = {
+    0, SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGKILL, SIGUSR1,
+    SIGSEGV, SIGUSR2, SIGPIPE, SIGALRM, SIGTERM, 0 /*STKFLT*/, SIGCHLD, SIGCONT, SIGSTOP, SIGTSTP,
+    SIGTTIN, SIGTTOU, SIGURG, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGWINCH, SIGIO, SIGINFO /*PWR*/,
+    SIGSYS,
+};
+static int l2d(int s) { return (s > 0 && s < 65) ? kL2D[s] : 0; }
+static int d2l(int d) {
+    for (int i = 1; i < 32; i++) if (kL2D[i] == d) return i;
+    return 0;
+}
+
+typedef uint64_t bsigset_t;
+struct bsigaction {
+    int sa_flags;
+    void* handler;
+    bsigset_t sa_mask;
+    void* sa_restorer;
+};
+enum : uint32_t { L_SA_SIGINFO = 4, L_SA_ONSTACK = 0x08000000, L_SA_RESTART = 0x10000000, L_SA_NODEFER = 0x40000000, L_SA_RESETHAND = 0x80000000 };
+enum { L_SIG_BLOCK = 0, L_SIG_UNBLOCK = 1, L_SIG_SETMASK = 2 };
+
+static sigset_t to_host_set(const bsigset_t* s) {
+    sigset_t h;
+    sigemptyset(&h);
+    if (!s) return h;
+    for (int i = 1; i < 64; i++)
+        if ((*s >> (i - 1)) & 1)
+            if (int d = l2d(i)) sigaddset(&h, d);
+    return h;
+}
+static bsigset_t from_host_set(const sigset_t* h) {
+    bsigset_t s = 0;
+    for (int d = 1; d < 32; d++)
+        if (sigismember(h, d))
+            if (int l = d2l(d)) s |= 1ULL << (l - 1);
+    return s;
+}
+
+static bsigaction g_actions[65];
+static std::mutex g_sigMutex;
+static bool is_crash_signal(int l) { return l == 4 || l == 5 || l == 6 || l == 7 || l == 8 || l == 11 || l == 31; }
+
+static void host_trampoline(int dsig, siginfo_t* info, void* uc) {
+    int l = d2l(dsig);
+    static std::atomic<int> seen[65];
+    if (l > 0 && l < 65 && seen[l]++ == 0) LOGI("first delivery of signal %d (darwin %d) to game handler", l, dsig);
+    bsigaction a = g_actions[l];
+    if (a.handler == SIG_DFL || a.handler == SIG_IGN || !a.handler) return;
+    if (a.sa_flags & L_SA_SIGINFO) {
+        // Linux siginfo_t is 128 bytes: signo, errno, code first.
+        int32_t linfo[32] = {l, 0, info ? info->si_code : 0};
+        if (info) {
+            linfo[4] = info->si_pid;
+            linfo[5] = info->si_uid;
+        }
+        char fakeUc[2048] = {};
+        ((void (*)(int, void*, void*))a.handler)(l, linfo, fakeUc);
+    } else {
+        ((void (*)(int))a.handler)(l);
+    }
+}
+
+static int b_sigaction(int l, const bsigaction* act, bsigaction* old) {
+    int d = l2d(l);
+    std::lock_guard<std::mutex> g(g_sigMutex);
+    if (old) *old = g_actions[l > 0 && l < 65 ? l : 0];
+    if (!act) return 0;
+    if (l <= 0 || l >= 65) { set_berrno(EINVAL); return -1; }
+    g_actions[l] = *act;
+    LOGI("sigaction(%d -> darwin %d, handler=%p flags=%x)", l, d, act->handler, act->sa_flags);
+    if (!d || is_crash_signal(l)) return 0; // keep host crash handling so we get usable crash reports
+    struct sigaction h{};
+    if (act->handler == SIG_DFL || act->handler == SIG_IGN) {
+        h.sa_handler = (void (*)(int))act->handler;
+    } else {
+        h.sa_sigaction = host_trampoline;
+        h.sa_flags |= SA_SIGINFO;
+    }
+    h.sa_mask = to_host_set(&act->sa_mask);
+    if (act->sa_flags & L_SA_RESTART) h.sa_flags |= SA_RESTART;
+    if (act->sa_flags & L_SA_NODEFER) h.sa_flags |= SA_NODEFER;
+    if (act->sa_flags & L_SA_RESETHAND) h.sa_flags |= SA_RESETHAND;
+    if (::sigaction(d, &h, nullptr)) { update_errno(); return -1; }
+    return 0;
+}
+static void* b_signal(int l, void* handler) {
+    bsigaction a{}, old{};
+    a.handler = handler;
+    a.sa_flags = L_SA_RESTART;
+    if (b_sigaction(l, &a, &old)) return (void*)-1;
+    return old.handler;
+}
+static int b_sigemptyset(bsigset_t* s) { *s = 0; return 0; }
+static int b_sigfillset(bsigset_t* s) { *s = ~0ULL; return 0; }
+static int b_sigaddset(bsigset_t* s, int l) { if (l < 1 || l > 64) { set_berrno(EINVAL); return -1; } *s |= 1ULL << (l - 1); return 0; }
+static int b_sigdelset(bsigset_t* s, int l) { if (l < 1 || l > 64) { set_berrno(EINVAL); return -1; } *s &= ~(1ULL << (l - 1)); return 0; }
+static int b_sigismember(const bsigset_t* s, int l) { if (l < 1 || l > 64) return 0; return (*s >> (l - 1)) & 1; }
+static int map_how(int how) { return how == L_SIG_BLOCK ? SIG_BLOCK : how == L_SIG_UNBLOCK ? SIG_UNBLOCK : SIG_SETMASK; }
+static int b_pthread_sigmask(int how, const bsigset_t* set, bsigset_t* old) {
+    sigset_t h = to_host_set(set), ho;
+    int r = pthread_sigmask(map_how(how), set ? &h : nullptr, &ho);
+    if (old) *old = from_host_set(&ho);
+    return r;
+}
+static int b_sigprocmask(int how, const bsigset_t* set, bsigset_t* old) {
+    int r = b_pthread_sigmask(how, set, old);
+    if (r) { set_berrno(r); return -1; }
+    return 0;
+}
+static int b_sigsuspend(const bsigset_t* s) {
+    sigset_t h = to_host_set(s);
+    int r = ::sigsuspend(&h);
+    update_errno();
+    return r;
+}
+static int b_pthread_kill(pthread_t t, int l) {
+    if (l == 0) return pthread_kill(t, 0);
+    int d = l2d(l);
+    if (!d) return EINVAL;
+    return pthread_kill(t, d);
+}
+static int b_raise(int l) {
+    int d = l2d(l);
+    if (!d) { set_berrno(EINVAL); return -1; }
+    return raise(d);
+}
+static int b_kill(pid_t pid, int l) {
+    if (pid != getpid() && pid != 0) return 0;
+    if (l == 0) return 0;
+    int d = l2d(l);
+    if (!d) { set_berrno(EINVAL); return -1; }
+    return kill(getpid(), d);
+}
+static int b_sigaltstack(const void*, void* old) {
+    if (old) memset(old, 0, 24);
+    return 0;
+}
+
+// ------------------------------------------------------------------ semaphores
+// bionic sem_t is 16 bytes on LP64; we keep a futex-like counter in the first word.
+
+struct bsem { std::atomic<uint32_t> count; uint32_t pad[3]; };
+
+static int b_sem_init(bsem* s, int, unsigned v) { s->count.store(v); return 0; }
+static int b_sem_destroy(bsem*) { return 0; }
+static int b_sem_post(bsem* s) {
+    s->count.fetch_add(1);
+    os_sync_wake_by_address_any(&s->count, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+    return 0;
+}
+static int b_sem_trywait(bsem* s) {
+    uint32_t c = s->count.load();
+    while (c > 0)
+        if (s->count.compare_exchange_weak(c, c - 1)) return 0;
+    set_berrno(EAGAIN);
+    return -1;
+}
+static int sem_wait_until(bsem* s, int64_t deadlineNs /* CLOCK_REALTIME, <0 = forever */) {
+    for (;;) {
+        uint32_t c = s->count.load();
+        while (c > 0)
+            if (s->count.compare_exchange_weak(c, c - 1)) return 0;
+        int r;
+        if (deadlineNs < 0) {
+            r = os_sync_wait_on_address(&s->count, 0, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
+        } else {
+            timespec now;
+            clock_gettime(CLOCK_REALTIME, &now);
+            int64_t left = deadlineNs - ((int64_t)now.tv_sec * 1000000000 + now.tv_nsec);
+            if (left <= 0) { set_berrno(ETIMEDOUT); return -1; }
+            r = os_sync_wait_on_address_with_timeout(&s->count, 0, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)left);
+        }
+        if (r < 0 && errno == EINTR) { set_berrno(EINTR); return -1; }
+    }
+}
+static int b_sem_wait(bsem* s) { return sem_wait_until(s, -1); }
+static int b_sem_timedwait(bsem* s, const timespec* ts) { return sem_wait_until(s, (int64_t)ts->tv_sec * 1000000000 + ts->tv_nsec); }
+static int b_sem_getvalue(bsem* s, int* v) { *v = (int)s->count.load(); return 0; }
+
+// ------------------------------------------------------------------ syscall (futex etc.)
+// bionic syscall() is variadic; AAPCS64 passes the varargs in x1..x6, so a fixed
+// 7-argument Darwin function sees them in the right registers.
+
+static int64_t mono_ns() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+static int64_t real_ns() {
+    timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static long futex_wait(uint32_t* addr, uint32_t val, int64_t timeoutNs /* relative, <0 = none */) {
+    if (__atomic_load_n(addr, __ATOMIC_SEQ_CST) != val) { set_berrno(EAGAIN); return -1; }
+    int r;
+    if (timeoutNs < 0) r = os_sync_wait_on_address(addr, val, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
+    else if (timeoutNs == 0) { set_berrno(ETIMEDOUT); return -1; }
+    else r = os_sync_wait_on_address_with_timeout(addr, val, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)timeoutNs);
+    if (r < 0) {
+        if (errno == ETIMEDOUT) { set_berrno(ETIMEDOUT); return -1; }
+        if (errno == EINTR) { set_berrno(EINTR); return -1; }
+        return 0;
+    }
+    return 0;
+}
+static long futex_wake(uint32_t* addr, int n) {
+    if (n <= 0) return 0;
+    if (n == 1) {
+        os_sync_wake_by_address_any(addr, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+        return 1;
+    }
+    os_sync_wake_by_address_all(addr, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+    return n;
+}
+
+static long b_syscall(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
+    switch (n) {
+    case 98: { // futex
+        uint32_t* addr = (uint32_t*)a1;
+        int op = (int)a2 & 127;
+        bool realtime = a2 & 256;
+        const timespec* ts = (const timespec*)a4;
+        switch (op) {
+        case 0: // FUTEX_WAIT (relative timeout)
+            return futex_wait(addr, (uint32_t)a3, ts ? (int64_t)ts->tv_sec * 1000000000 + ts->tv_nsec : -1);
+        case 9: { // FUTEX_WAIT_BITSET (absolute timeout)
+            int64_t rel = -1;
+            if (ts) {
+                int64_t abs = (int64_t)ts->tv_sec * 1000000000 + ts->tv_nsec;
+                rel = abs - (realtime ? real_ns() : mono_ns());
+                if (rel < 0) rel = 0;
+            }
+            return futex_wait(addr, (uint32_t)a3, rel);
+        }
+        case 1:  // FUTEX_WAKE
+        case 10: // FUTEX_WAKE_BITSET
+            return futex_wake(addr, (int)a3);
+        default:
+            LOGW("futex op %d unsupported", op);
+            set_berrno(ENOSYS);
+            return -1;
+        }
+    }
+    case 178: { // gettid
+        uint64_t tid;
+        pthread_threadid_np(nullptr, &tid);
+        return (long)(tid & 0x7fffffff);
+    }
+    case 172: return getpid();
+    case 124: sched_yield(); return 0;
+    case 278: arc4random_buf((void*)a1, (size_t)a2); return a2; // getrandom
+    case 283: return 0; // membarrier
+    default: {
+        static std::atomic<int> warned[512];
+        if (n >= 0 && n < 512 && !warned[n].exchange(1)) LOGW("syscall(%ld) unsupported", n);
+        set_berrno(ENOSYS);
+        return -1;
+    }
+    }
+}
+
+// ------------------------------------------------------------------ misc
+
+struct bstatfs {
+    uint64_t f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    int32_t f_fsid[2];
+    uint64_t f_namelen, f_frsize, f_flags, f_spare[4];
+};
+static int b_statfs(const char* path, bstatfs* out) {
+    struct statfs h;
+    if (::statfs(path, &h)) { update_errno(); return -1; }
+    memset(out, 0, sizeof *out);
+    out->f_type = 0xEF53; // ext4
+    out->f_bsize = h.f_bsize;
+    out->f_blocks = h.f_blocks;
+    out->f_bfree = h.f_bfree;
+    out->f_bavail = h.f_bavail;
+    out->f_files = h.f_files;
+    out->f_ffree = h.f_ffree;
+    out->f_namelen = 255;
+    out->f_frsize = h.f_bsize;
+    return 0;
+}
+
+struct bpasswd { const char *pw_name, *pw_passwd; uint32_t pw_uid, pw_gid; const char *pw_gecos, *pw_dir, *pw_shell; };
+static bpasswd* b_getpwuid(uint32_t uid) {
+    static bpasswd p;
+    p = {"u0_a123", "", uid, uid, "", "/data", "/system/bin/sh"};
+    return &p;
+}
+
+static void* b_memrchr(const void* s, int c, size_t n) {
+    const unsigned char* p = (const unsigned char*)s + n;
+    while (n--) if (*--p == (unsigned char)c) return (void*)p;
+    return nullptr;
+}
+
+static int b_flock(int fd, int op) { int r = ::flock(fd, op); if (r) update_errno(); return r; }
+
+// Linux socket option numbers -> Darwin. Unknown options are accepted silently
+// (libc-shim throws C++ exceptions through game frames for them).
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+static bool map_sockopt(int level, int opt, int* dl, int* dopt) {
+    *dl = level;
+    if (level == 1) { // SOL_SOCKET
+        *dl = SOL_SOCKET;
+        switch (opt) {
+        case 2: *dopt = SO_REUSEADDR; return true; case 6: *dopt = SO_BROADCAST; return true;
+        case 7: *dopt = SO_SNDBUF; return true; case 8: *dopt = SO_RCVBUF; return true;
+        case 9: *dopt = SO_KEEPALIVE; return true; case 13: *dopt = SO_LINGER; return true;
+        case 15: *dopt = SO_REUSEPORT; return true; case 20: *dopt = SO_RCVTIMEO; return true;
+        case 21: *dopt = SO_SNDTIMEO; return true; case 4: *dopt = SO_ERROR; return true;
+        case 3: *dopt = SO_TYPE; return true;
+        }
+        return false;
+    }
+    if (level == 6) { // IPPROTO_TCP
+        switch (opt) {
+        case 1: *dopt = TCP_NODELAY; return true; case 4: *dopt = TCP_KEEPALIVE; return true;
+        case 5: *dopt = TCP_KEEPINTVL; return true; case 6: *dopt = TCP_KEEPCNT; return true;
+        }
+        return false;
+    }
+    if (level == 0) { // IPPROTO_IP
+        switch (opt) { case 1: *dopt = IP_TOS; return true; case 2: *dopt = IP_TTL; return true; }
+        return false;
+    }
+    if (level == 41) { // IPPROTO_IPV6
+        switch (opt) { case 26: *dopt = IPV6_V6ONLY; return true; case 16: *dopt = IPV6_UNICAST_HOPS; return true; }
+        return false;
+    }
+    return false;
+}
+static int b_setsockopt(int fd, int level, int opt, const void* val, socklen_t len) {
+    int dl, dopt;
+    if (!map_sockopt(level, opt, &dl, &dopt)) return 0;
+    int r = ::setsockopt(fd, dl, dopt, val, len);
+    if (r) update_errno();
+    return r;
+}
+static int b_getsockopt(int fd, int level, int opt, void* val, socklen_t* len) {
+    int dl, dopt;
+    if (!map_sockopt(level, opt, &dl, &dopt)) { if (len && *len >= 4) { memset(val, 0, 4); *len = 4; } return 0; }
+    int r = ::getsockopt(fd, dl, dopt, val, len);
+    if (r) { update_errno(); return r; }
+    if (dl == SOL_SOCKET && dopt == SO_ERROR && val) *(int*)val = shim::bionic::translate_errno_from_host(*(int*)val);
+    return 0;
+}
+
+// Darwin's mktime binary-searches with ~60 localtime calls; IL2CPP's timezone code
+// calls it in loops, which cost 20-40 ms hitches. Use timegm + the local offset.
+static time_t b_mktime(struct tm* tm) {
+    static thread_local long cachedOff = LONG_MIN;
+    if (cachedOff == LONG_MIN) { time_t now = time(nullptr); struct tm l; localtime_r(&now, &l); cachedOff = l.tm_gmtoff; }
+    int wantDst = tm->tm_isdst;
+    struct tm in = *tm;
+    in.tm_isdst = 0;
+    time_t utc = timegm(&in);
+    time_t t = utc - cachedOff;
+    struct tm lt;
+    localtime_r(&t, &lt);
+    if (lt.tm_gmtoff != cachedOff) { t = utc - lt.tm_gmtoff; localtime_r(&t, &lt); }
+    if (wantDst >= 0 && lt.tm_isdst != wantDst) { t += lt.tm_isdst ? 3600 : -3600; localtime_r(&t, &lt); }
+    cachedOff = lt.tm_gmtoff;
+    *tm = lt;
+    return t;
+}
+
+static mode_t b_umask_chk(mode_t m) { return umask(m); }
+static int b_inotify_init() { set_berrno(ENOSYS); return -1; }
+static int b_inotify_add_watch(int, const char*, uint32_t) { set_berrno(ENOSYS); return -1; }
+static int b_pthread_attr_getguardsize(const void*, size_t* s) { *s = 4096; return 0; }
+
+void libc_extra_add(SymbolMap& m) {
+    m["__umask_chk"] = (void*)b_umask_chk;
+    m["mktime"] = (void*)b_mktime;
+    m["timelocal"] = (void*)b_mktime;
+    m["setsockopt"] = (void*)b_setsockopt;
+    m["getsockopt"] = (void*)b_getsockopt;
+    m["inotify_init"] = (void*)b_inotify_init;
+    m["inotify_add_watch"] = (void*)b_inotify_add_watch;
+    m["pthread_attr_getguardsize"] = (void*)b_pthread_attr_getguardsize;
+    m["sigaction"] = (void*)b_sigaction;
+    m["signal"] = (void*)b_signal;
+    m["bsd_signal"] = (void*)b_signal;
+    m["sigemptyset"] = (void*)b_sigemptyset;
+    m["sigfillset"] = (void*)b_sigfillset;
+    m["sigaddset"] = (void*)b_sigaddset;
+    m["sigdelset"] = (void*)b_sigdelset;
+    m["sigismember"] = (void*)b_sigismember;
+    m["sigprocmask"] = (void*)b_sigprocmask;
+    m["pthread_sigmask"] = (void*)b_pthread_sigmask;
+    m["sigsuspend"] = (void*)b_sigsuspend;
+    m["pthread_kill"] = (void*)b_pthread_kill;
+    m["raise"] = (void*)b_raise;
+    m["kill"] = (void*)b_kill;
+    m["sigaltstack"] = (void*)b_sigaltstack;
+
+    m["sem_init"] = (void*)b_sem_init;
+    m["sem_destroy"] = (void*)b_sem_destroy;
+    m["sem_post"] = (void*)b_sem_post;
+    m["sem_wait"] = (void*)b_sem_wait;
+    m["sem_trywait"] = (void*)b_sem_trywait;
+    m["sem_timedwait"] = (void*)b_sem_timedwait;
+    m["sem_getvalue"] = (void*)b_sem_getvalue;
+
+    m["syscall"] = (void*)b_syscall;
+    m["statfs"] = (void*)b_statfs;
+    m["getpwuid"] = (void*)b_getpwuid;
+    m["memrchr"] = (void*)b_memrchr;
+    m["flock"] = (void*)b_flock;
+    m["div"] = (void*)(div_t (*)(int, int))::div;
+    m["futimens"] = (void*)::futimens;
+    if (m.count("fseeko")) m["fseeko64"] = m["fseeko"];
+    if (m.count("ftello")) m["ftello64"] = m["ftello"];
+}

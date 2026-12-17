@@ -1,0 +1,11 @@
+#!/bin/bash
+# Package and install to ~/Applications/Crossyload.app (swap atomically).
+set -e
+cd "$(dirname "$0")/.."
+tools/package.sh
+mkdir -p ~/Applications
+rm -rf ~/Applications/.Crossyload.app.new
+cp -R dist/Crossyload.app ~/Applications/.Crossyload.app.new
+rm -rf ~/Applications/Crossyload.app
+mv ~/Applications/.Crossyload.app.new ~/Applications/Crossyload.app
+echo "installed ~/Applications/Crossyload.app ($(git rev-parse --short HEAD 2>/dev/null))"

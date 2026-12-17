@@ -1,0 +1,9 @@
+/deps/
+/build/
+/game/
+/crossyroad/
+/work/
+/dist/
+*.bmp
+.DS_Store
+tools/winid

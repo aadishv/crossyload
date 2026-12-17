@@ -1,0 +1,272 @@
+// IL2CPP method patching: once il2cpp_init has run we look up managed methods by
+// name through the il2cpp C API and overwrite their compiled bodies.
+// This is the hook point for mods; it's also how we stub out services that can't
+// work without a real Android runtime (Firebase's Java side).
+#include "common.h"
+
+#include <mcpelauncher/linker.h>
+#include <libkern/OSCacheControl.h>
+#include <pthread.h>
+#include <cstring>
+#include <vector>
+#include <sys/mman.h>
+#include <cstdlib>
+
+struct Il2CppDomain;
+struct Il2CppAssembly;
+struct Il2CppImage;
+struct Il2CppClass;
+struct MethodInfo { void* methodPointer; };
+
+static Il2CppDomain* (*il2cpp_domain_get)();
+static const Il2CppAssembly** (*il2cpp_domain_get_assemblies)(const Il2CppDomain*, size_t*);
+static const Il2CppImage* (*il2cpp_assembly_get_image)(const Il2CppAssembly*);
+static const char* (*il2cpp_image_get_name)(const Il2CppImage*);
+static Il2CppClass* (*il2cpp_class_from_name)(const Il2CppImage*, const char*, const char*);
+static const MethodInfo* (*il2cpp_class_get_method_from_name)(Il2CppClass*, const char*, int);
+static void* (*il2cpp_resolve_icall)(const char*);
+static const MethodInfo* (*il2cpp_class_get_methods)(Il2CppClass*, void**);
+static const char* (*il2cpp_method_get_name)(const MethodInfo*);
+
+enum class PatchKind { Ret, Ret0, Ret1 };
+struct ManagedPatch {
+    const char* image;  // e.g. "Firebase.Crashlytics.dll"
+    const char* ns;
+    const char* klass;
+    const char* method;
+    int argc;
+    PatchKind kind;
+    const char* why;
+};
+
+// Firebase's C++ SDK needs its embedded Java/dex helpers, which we can't run. Its C#
+// wrappers then throw TypeInitializationException, which kills BootController's
+// startup coroutine (it logs boot stages to Crashlytics). Turn Crashlytics into no-ops.
+static const ManagedPatch kPatches[] = {
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "SetCustomKey", 2, PatchKind::Ret, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogException", 1, PatchKind::Ret, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogExceptionAsFatal", 1, PatchKind::Ret, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "Log", 1, PatchKind::Ret, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "SetUserId", 1, PatchKind::Ret, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "set_IsCrashlyticsCollectionEnabled", 1, PatchKind::Ret, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "Initialize", 0, PatchKind::Ret, "firebase"},
+};
+
+static const Il2CppImage* find_image(const char* name) {
+    size_t n = 0;
+    auto assemblies = il2cpp_domain_get_assemblies(il2cpp_domain_get(), &n);
+    for (size_t i = 0; i < n; i++) {
+        auto img = il2cpp_assembly_get_image(assemblies[i]);
+        if (img && strcmp(il2cpp_image_get_name(img), name) == 0) return img;
+    }
+    return nullptr;
+}
+
+static bool write_code(void* at, const uint32_t* insns, size_t count) {
+    pthread_jit_write_protect_np(0);
+    memcpy(at, insns, count * 4);
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(at, count * 4);
+    return true;
+}
+
+void* il2cpp_find_method(const char* image, const char* ns, const char* klass, const char* method, int argc) {
+    auto img = find_image(image);
+    if (!img) return nullptr;
+    auto k = il2cpp_class_from_name(img, ns, klass);
+    if (!k) return nullptr;
+    auto m = il2cpp_class_get_method_from_name(k, method, argc);
+    return m ? m->methodPointer : nullptr;
+}
+
+// ---------------------------------------------------------------- inline hooks
+// Overwrites the first 4 instructions of `target` with an absolute jump to
+// `replacement`; returns a trampoline that runs the displaced instructions and
+// jumps back (call it to invoke the original). adrp/ldr-literal are relocated;
+// other PC-relative instructions in the prologue make the hook fail.
+static uint32_t* g_trampPool;
+static size_t g_trampUsed;
+
+void* hook_function(void* target, void* replacement) {
+    if (!g_trampPool) {
+        g_trampPool = (uint32_t*)mmap(nullptr, 1 << 16, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
+        if (g_trampPool == MAP_FAILED) { g_trampPool = nullptr; return nullptr; }
+    }
+    uint32_t* src = (uint32_t*)target;
+    uint32_t code[32];
+    uint64_t lits[8];
+    int n = 0, nl = 0;
+    int litFix[8];  // code index of ldr-literal needing patch to lits[i]
+    for (int i = 0; i < 4; i++) {
+        uint32_t w = src[i];
+        uint64_t pc = (uint64_t)&src[i];
+        if ((w & 0x9F000000) == 0x90000000) { // adrp
+            int64_t imm = ((int64_t)(((w >> 5) & 0x7FFFF) << 2 | ((w >> 29) & 3)) << 43) >> 31;
+            lits[nl] = (pc & ~0xFFFull) + imm;
+            litFix[nl++] = n;
+            code[n++] = 0x58000000 | (w & 31); // ldr xd, =lit
+        } else if ((w & 0xFF000000) == 0x58000000) { // ldr x, literal
+            int64_t off = ((int64_t)((w >> 5) & 0x7FFFF) << 45) >> 43;
+            lits[nl] = *(uint64_t*)(pc + off);
+            litFix[nl++] = n;
+            code[n++] = 0x58000000 | (w & 31);
+        } else if ((w & 0x1F000000) == 0x10000000 || (w & 0x7C000000) == 0x14000000 || (w & 0xFF000010) == 0x54000000 ||
+                   (w & 0x7E000000) == 0x34000000 || (w & 0x7E000000) == 0x36000000 || (w & 0x3B000000) == 0x18000000) {
+            LOGW("hook_function: unsupported pc-relative instruction %08x at %p", w, (void*)pc);
+            return nullptr;
+        } else {
+            code[n++] = w;
+        }
+    }
+    code[n++] = 0x58000050; // ldr x16, #8
+    code[n++] = 0xD61F0200; // br x16
+    uint64_t back = (uint64_t)target + 16;
+    memcpy(&code[n], &back, 8); n += 2;
+    for (int i = 0; i < nl; i++) {
+        if (n & 1) code[n++] = 0xD503201F; // align literal
+        code[litFix[i]] |= ((n - litFix[i]) & 0x7FFFF) << 5;
+        memcpy(&code[n], &lits[i], 8); n += 2;
+    }
+    uint32_t* tramp = g_trampPool + g_trampUsed;
+    g_trampUsed += (n + 3) & ~3;
+    uint32_t jump[4] = {0x58000050, 0xD61F0200, 0, 0};
+    uint64_t rep = (uint64_t)replacement;
+    memcpy(&jump[2], &rep, 8);
+    pthread_jit_write_protect_np(0);
+    memcpy(tramp, code, n * 4);
+    memcpy(target, jump, 16);
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(tramp, n * 4);
+    sys_icache_invalidate(target, 16);
+    return tramp;
+}
+
+// ---------------------------------------------------------------- desktop tweaks
+
+// UI scale: uGUI canvases scale with screen size, which on a large landscape
+// window makes every button enormous. Multiply CanvasScaler's computed factor.
+static void (*orig_SetScaleFactor)(void* self, float f, const void* mi);
+static float g_uiScale = 1.0f;
+static void hook_SetScaleFactor(void* self, float f, const void* mi) {
+    orig_SetScaleFactor(self, f * g_uiScale, mi);
+}
+
+static void (*icall_set_targetFrameRate)(int);
+static int (*icall_get_targetFrameRate)();
+static void (*icall_set_vSyncCount)(int);
+static int g_targetFps;
+static bool (*il2cpp_gc_is_incremental)();
+static int64_t (*il2cpp_gc_get_heap_size)();
+static int64_t (*il2cpp_gc_get_used_size)();
+static int64_t (*il2cpp_gc_get_max_time_slice_ns)();
+
+// Called on the Unity main thread every frame; the game sets 60 fps itself.
+void il2cpp_tick() {
+    static const bool gcLog = getenv("CR_GCLOG") != nullptr;
+    if (gcLog && il2cpp_gc_get_heap_size) {
+        static int n = 0;
+        if (n++ % 240 == 0)
+            LOGI("gc: incremental=%d slice=%lldus heap=%lldMB used=%lldMB", il2cpp_gc_is_incremental(), (long long)il2cpp_gc_get_max_time_slice_ns() / 1000,
+                 (long long)il2cpp_gc_get_heap_size() >> 20, (long long)il2cpp_gc_get_used_size() >> 20);
+    }
+    if (!g_targetFps || !icall_set_targetFrameRate) return;
+    if (!icall_get_targetFrameRate || icall_get_targetFrameRate() != g_targetFps) {
+        icall_set_targetFrameRate(g_targetFps);
+        if (icall_set_vSyncCount) icall_set_vSyncCount(0);
+        LOGI("targetFrameRate -> %d", g_targetFps);
+    }
+}
+
+void il2cpp_set_target_fps(int fps) { g_targetFps = fps; }
+
+static void apply_desktop_tweaks() {
+    *(void**)&icall_set_targetFrameRate = il2cpp_resolve_icall("UnityEngine.Application::set_targetFrameRate(System.Int32)");
+    *(void**)&icall_get_targetFrameRate = il2cpp_resolve_icall("UnityEngine.Application::get_targetFrameRate()");
+    *(void**)&icall_set_vSyncCount = il2cpp_resolve_icall("UnityEngine.QualitySettings::set_vSyncCount(System.Int32)");
+    LOGI("icalls: set_targetFrameRate %p get %p vSync %p", (void*)icall_set_targetFrameRate, (void*)icall_get_targetFrameRate, (void*)icall_set_vSyncCount);
+
+    const char* ui = getenv("CR_UI_SCALE");
+    g_uiScale = ui ? (float)atof(ui) : 0.7f;
+    if (g_uiScale != 1.0f) {
+        void* m = il2cpp_find_method("UnityEngine.UI.dll", "UnityEngine.UI", "CanvasScaler", "SetScaleFactor", 1);
+        if (m && (*(void**)&orig_SetScaleFactor = hook_function(m, (void*)hook_SetScaleFactor)))
+            LOGI("CanvasScaler.SetScaleFactor hooked, UI scale %.2f", g_uiScale);
+        else
+            LOGW("could not hook CanvasScaler.SetScaleFactor");
+    }
+}
+
+// Patch every method of a class whose name starts with one of the prefixes.
+static void patch_all_named(const char* image, const char* ns, const char* klass, std::initializer_list<const char*> prefixes) {
+    auto img = find_image(image);
+    auto k = img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
+    if (!k) { LOGW("il2cpp patch: class %s.%s not found", ns, klass); return; }
+    void* iter = nullptr;
+    int count = 0;
+    while (auto m = il2cpp_class_get_methods(k, &iter)) {
+        const char* name = il2cpp_method_get_name(m);
+        for (auto p : prefixes) {
+            if (strncmp(name, p, strlen(p)) == 0 && m->methodPointer) {
+                uint32_t ret[] = {0xD2800000, 0xD65F03C0};
+                write_code(m->methodPointer, ret, 2);
+                count++;
+                break;
+            }
+        }
+    }
+    LOGI("il2cpp patch: %s.%s: %d methods stubbed", ns, klass, count);
+}
+
+static void apply_patches() {
+    apply_desktop_tweaks();
+    // Every analytics event otherwise throws (and logs) a TypeInitializationException,
+    // which costs milliseconds and caused visible hitches during play.
+    patch_all_named("Firebase.Analytics.dll", "Firebase.Analytics", "FirebaseAnalytics", {"LogEvent", "SetUserProperty", "SetUserId", "SetAnalyticsCollectionEnabled", "SetSessionTimeoutDuration", "SetConsent", "SetDefaultEventParameters", "ResetAnalyticsData", "InitiateOnDeviceConversionMeasurement"});
+    for (auto& p : kPatches) {
+        void* code = il2cpp_find_method(p.image, p.ns, p.klass, p.method, p.argc);
+        if (!code) {
+            LOGW("il2cpp patch: %s.%s::%s/%d not found", p.ns, p.klass, p.method, p.argc);
+            continue;
+        }
+        uint32_t ret[] = {0xD2800000 /* mov x0, #0 */, 0xD65F03C0 /* ret */};
+        if (p.kind == PatchKind::Ret1) ret[0] = 0xD2800020;
+        write_code(code, ret, 2);
+        LOGI("il2cpp patch: %s.%s::%s -> %s (%s)", p.ns, p.klass, p.method, p.kind == PatchKind::Ret ? "ret" : "ret const", p.why);
+    }
+}
+
+// ---- il2cpp_init interception
+static mcpelauncher_hook_t g_hooks[3];
+
+static int hook_il2cpp_init(const char* domain) {
+    auto orig = (int (*)(const char*))g_hooks[0].value;
+    int r = orig(domain);
+    LOGI("il2cpp_init(%s) -> %d", domain, r);
+    apply_patches();
+    return r;
+}
+static int hook_il2cpp_init_utf16(const char16_t* domain) {
+    auto orig = (int (*)(const char16_t*))g_hooks[1].value;
+    int r = orig(domain);
+    LOGI("il2cpp_init_utf16 -> %d", r);
+    apply_patches();
+    return r;
+}
+
+void il2cpp_preload() {
+    g_hooks[0] = {"il2cpp_init", (void*)hook_il2cpp_init};
+    g_hooks[1] = {"il2cpp_init_utf16", (void*)hook_il2cpp_init_utf16};
+    g_hooks[2] = {nullptr, nullptr};
+    android_dlextinfo ext{};
+    ext.flags = ANDROID_DLEXT_MCPELAUNCHER_HOOKS;
+    ext.mcpelauncher_hooks = g_hooks;
+    void* h = linker::dlopen_ext((paths::libDir + "/libil2cpp.so").c_str(), 0, &ext);
+    if (!h) { LOGE("preload libil2cpp: %s", linker::dlerror()); return; }
+#define R(name) *(void**)&name = linker::dlsym(h, #name)
+    R(il2cpp_domain_get); R(il2cpp_domain_get_assemblies); R(il2cpp_assembly_get_image);
+    R(il2cpp_image_get_name); R(il2cpp_class_from_name); R(il2cpp_class_get_method_from_name); R(il2cpp_resolve_icall);
+    R(il2cpp_class_get_methods); R(il2cpp_method_get_name);
+    R(il2cpp_gc_is_incremental); R(il2cpp_gc_get_heap_size); R(il2cpp_gc_get_used_size); R(il2cpp_gc_get_max_time_slice_ns);
+#undef R
+    LOGI("libil2cpp preloaded, il2cpp_init hooked (orig %p)", g_hooks[0].value);
+}

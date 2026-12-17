@@ -1,0 +1,135 @@
+diff --git a/include/jnivm/class.h b/include/jnivm/class.h
+index dd096c3..42804c9 100644
+--- a/include/jnivm/class.h
++++ b/include/jnivm/class.h
+@@ -98,7 +98,14 @@ namespace jnivm {
+         template<class T, FunctionType bind, bool EnvArg = std::is_same<typename Function<T>::template Parameter<0>, JNIEnv*>::value || std::is_same<typename Function<T>::template Parameter<0>, ENV*>::value, class=void> struct HookManagerHelper2 {
+             using w = std::conditional_t<EnvArg, Wrap<T, typename Function<T>::template Parameter<0>>, Wrap<T>>;
+             static void install(ENV* env, Class* cl, const std::string& id, T&& t) {
+-                HookManager<bind, w>::install(env, cl, id, t);
++                // Only register the "no self parameter" variant if the hook really has no
++                // Class*/Object* self parameter; otherwise it pollutes lookups with a bogus
++                // signature that includes the self type as an argument.
++                using P = typename Function<T>::template Parameter<EnvArg ? 1 : 0>;
++                constexpr bool hasSelf = ((int)bind & (int)FunctionType::Instance)
++                    ? (std::is_same<Object*, P>::value || std::is_same<jobject, P>::value || (std::is_pointer<P>::value && std::is_base_of<Object, std::remove_pointer_t<P>>::value))
++                    : (std::is_same<Class*, P>::value || std::is_same<jclass, P>::value);
++                if (!hasSelf) HookManager<bind, w>::install(env, cl, id, t);
+                 impl::HookManagerHelper<T, bind, EnvArg ? 1 : 0>::install(env, cl, id, std::move(t));
+             }
+         };
+diff --git a/src/jnivm/internal/field.cpp b/src/jnivm/internal/field.cpp
+index e2e44cd..0b92b01 100644
+--- a/src/jnivm/internal/field.cpp
++++ b/src/jnivm/internal/field.cpp
+@@ -7,6 +7,7 @@
+ #include "method.h"
+ 
+ using namespace jnivm;
++namespace jnivm { std::string SigShape(const std::string& sig); }
+ 
+ template<bool isStatic, bool ReturnNull, bool trace>
+ jfieldID jnivm::GetFieldID(JNIEnv *env, jclass cl_, const char *name, const char *type) {
+@@ -22,6 +23,13 @@ jfieldID jnivm::GetFieldID(JNIEnv *env, jclass cl_, const char *name, const char
+                                     [&sname, &ssig](std::shared_ptr<Field> &namesp) {
+                                         return namesp->_static == isStatic && namesp->name == sname && namesp->type == ssig;
+                                     });
++    if (ccl == cur->fields.end()) {
++        auto shape = SigShape(ssig);
++        ccl = std::find_if(cur->fields.begin(), cur->fields.end(),
++                           [&](std::shared_ptr<Field> &f) {
++                               return f->_static == isStatic && f->name == sname && (f->getnativehandle || f->setnativehandle) && SigShape(f->type) == shape;
++                           });
++    }
+     std::shared_ptr<Field> next;
+     if (ccl != cur->fields.end()) {
+         next = *ccl;
+diff --git a/src/jnivm/internal/method.cpp b/src/jnivm/internal/method.cpp
+index a9fe678..f1e8085 100644
+--- a/src/jnivm/internal/method.cpp
++++ b/src/jnivm/internal/method.cpp
+@@ -4,6 +4,29 @@
+ 
+ using namespace jnivm;
+ 
++namespace jnivm {
++// Signature with every reference type collapsed to 'L' so C++ hooks returning
++// generic Objects still match e.g. ()Ljava/lang/ClassLoader;
++std::string SigShape(const std::string& sig) {
++    std::string out;
++    for (size_t i = 0; i < sig.size(); i++) {
++        char c = sig[i];
++        if (c == '[') {
++            while (i < sig.size() && sig[i] == '[') i++;
++            if (i < sig.size() && sig[i] == 'L') i = sig.find(';', i);
++            out += 'L';
++        } else if (c == 'L') {
++            i = sig.find(';', i);
++            out += 'L';
++            if (i == std::string::npos) break;
++        } else {
++            out += c;
++        }
++    }
++    return out;
++}
++}
++
+ template<bool isStatic, bool ReturnNull, bool AllowNative, bool trace>
+ jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const char *str1) {
+     std::shared_ptr<Method> next;
+@@ -33,6 +56,13 @@ jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const cha
+                                             });
+             if (ccl != cur->methods.end()) {
+                 next = *ccl;
++            } else {
++                auto shape = SigShape(ssig);
++                auto c2 = std::find_if(cur->methods.begin(), cur->methods.end(),
++                                       [&](std::shared_ptr<Method> &m) {
++                                           return m->_static == isStatic && AllowNative == (bool)m->native && m->name == sname && m->nativehandle && SigShape(m->signature) == shape;
++                                       });
++                if (c2 != cur->methods.end()) next = *c2;
+             }
+         }
+     } else {
+@@ -51,6 +81,16 @@ jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const cha
+                 }
+             }
+         }
++        // Every class implicitly extends java.lang.Object
++        if(cur && !isStatic && cur->nativeprefix != "java/lang/Object") {
++            auto objc = env->FindClass("java/lang/Object");
++            if(objc && (jclass)cur.get() != objc) {
++                auto id = GetMethodID<isStatic, true, AllowNative, false>(env, objc, str0, str1);
++                if(id) {
++                    return id;
++                }
++            }
++        }
+         if(ReturnNull) {
+ #ifdef JNI_TRACE
+             if(trace) {
+diff --git a/src/jnivm/vm.cpp b/src/jnivm/vm.cpp
+index b27b9d2..2b7e999 100644
+--- a/src/jnivm/vm.cpp
++++ b/src/jnivm/vm.cpp
+@@ -32,15 +32,15 @@ jclass FindClass(JNIEnv *env, const char *name) {
+ 	return InternalFindClass(env, name, returnZero, true);
+ };
+ jmethodID FromReflectedMethod(JNIEnv *env, jobject obj) {
+-	if(obj && env->functions->IsSameObject(env, env->functions->GetObjectClass(env, obj), FindClass(env, "java/lang/reflect/Method"))) {
+-		return (jmethodID) obj;
++	if(obj && dynamic_cast<jnivm::Method*>(JNITypes<std::shared_ptr<jnivm::Object>>::JNICast(ENV::FromJNIEnv(env), obj).get())) {
++		return (jmethodID) JNITypes<std::shared_ptr<jnivm::Object>>::JNICast(ENV::FromJNIEnv(env), obj).get();
+ 	} else {
+ 		return nullptr;
+ 	}
+ };
+ jfieldID FromReflectedField(JNIEnv *env, jobject obj) {
+-	if(obj && env->functions->IsSameObject(env, env->functions->GetObjectClass(env, obj), FindClass(env, "java/lang/reflect/Field"))) {
+-		return (jfieldID) obj;
++	if(obj && dynamic_cast<jnivm::Field*>(JNITypes<std::shared_ptr<jnivm::Object>>::JNICast(ENV::FromJNIEnv(env), obj).get())) {
++		return (jfieldID) JNITypes<std::shared_ptr<jnivm::Object>>::JNICast(ENV::FromJNIEnv(env), obj).get();
+ 	} else {
+ 		return nullptr;
+ 	}
