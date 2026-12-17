@@ -118,11 +118,50 @@ static void start_sdl_key_script() {
     }).detach();
 }
 
+// Trackpad scrolls carry gesture phases, so they map 1:1 onto a touch: fingers
+// down = ACTION_DOWN, fingers lifted = ACTION_UP. macOS momentum events are
+// dropped; the game's own fling inertia continues from the release velocity
+// (feeding momentum as a held drag made it stall at lift-off, then lurch on).
+// Returns true if the event was consumed (SDL then never sees it).
+static bool g_mouseDown = false;
+static bool handle_phased_scroll(NSEvent* ev) {
+    if (ev.phase == NSEventPhaseNone && ev.momentumPhase == NSEventPhaseNone) return false; // plain mouse wheel
+    static bool touching = false;
+    static float tx, ty;
+    if (ev.momentumPhase != NSEventPhaseNone) return true;
+    float s = g_window.scale;
+    NSEventPhase p = ev.phase;
+    if (p & NSEventPhaseBegan) {
+        if (g_mouseDown) return true;
+        float mx, my;
+        SDL_GetMouseState(&mx, &my);
+        tx = mx * s; ty = my * s;
+        touching = true;
+        jni_post_touch(ACTION_DOWN, 0, tx, ty, SDL_GetTicksNS());
+    }
+    if (!touching) return true;
+    float sign = ev.directionInvertedFromDevice ? 1.0f : -1.0f; // always follow the fingers
+    const float k = 1.8f * s;                                   // trackpad points -> touch pixels
+    float dx = ev.scrollingDeltaX * sign * k, dy = ev.scrollingDeltaY * sign * k;
+    if (dx || dy) {
+        tx += dx; ty += dy;
+        jni_post_touch(ACTION_MOVE, 0, tx, ty, SDL_GetTicksNS());
+    }
+    if (p & (NSEventPhaseEnded | NSEventPhaseCancelled)) {
+        touching = false;
+        jni_post_touch(ACTION_UP, 0, tx, ty, SDL_GetTicksNS());
+    }
+    return true;
+}
+
 void window_run_event_loop() {
     start_sdl_key_script();
-    bool mouseDown = false;
-    // Two-finger scroll becomes a touch drag starting at the cursor (menus are
-    // touch-scrolled); the drag ends after a short pause in wheel events.
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent*(NSEvent* ev) {
+        return handle_phased_scroll(ev) ? nil : ev;
+    }];
+    bool& mouseDown = g_mouseDown;
+    // Plain mouse wheels (no gesture phases) become a touch drag starting at the
+    // cursor; the drag ends after a short pause in wheel events.
     bool scrolling = false;
     float sx = 0, sy = 0;
     Uint64 lastWheel = 0;
