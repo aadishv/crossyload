@@ -96,6 +96,48 @@ static uint64_t mono_now() { return std::chrono::duration_cast<std::chrono::nano
 void hitch_frame_begin() { g_frameStartNs = mono_now(); }
 void hitch_frame_end() { g_frameStartNs = 0; }
 
+static std::string sample_thread(mach_port_t th) {
+    if (thread_suspend(th) != KERN_SUCCESS) return "?";
+    arm_thread_state64_t st;
+    mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+    thread_get_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt);
+    char buf[256];
+    std::string line;
+    describe(arm_thread_state64_get_pc(st), buf, sizeof buf);
+    line += buf;
+    describe(arm_thread_state64_get_lr(st), buf, sizeof buf);
+    line += " <- "; line += buf;
+    uintptr_t fp = arm_thread_state64_get_fp(st);
+    for (int i = 0; i < 10 && fp && !(fp & 7); i++) {
+        uintptr_t frame[2];
+        mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), fp, 16, (mach_vm_address_t)frame, &got) != KERN_SUCCESS) break;
+        if (!frame[1]) break;
+        describe(frame[1], buf, sizeof buf);
+        line += " <- "; line += buf;
+        if (frame[0] <= fp) break;
+        fp = frame[0];
+    }
+    thread_resume(th);
+    return line;
+}
+
+static mach_port_t find_thread(const char* name) {
+    thread_act_array_t threads;
+    mach_msg_type_number_t n;
+    mach_port_t found = MACH_PORT_NULL;
+    if (task_threads(mach_task_self(), &threads, &n) != KERN_SUCCESS) return found;
+    for (mach_msg_type_number_t i = 0; i < n; i++) {
+        pthread_t pt = pthread_from_mach_thread_np(threads[i]);
+        char nm[64] = {};
+        if (pt) pthread_getname_np(pt, nm, sizeof nm);
+        if (!found && strcmp(nm, name) == 0) found = threads[i];
+        else mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, n * sizeof(thread_act_t));
+    return found;
+}
+
 void hitch_profiler_start() {
     if (!getenv("CR_HITCH")) return;
     g_mainThread = mach_thread_self();
@@ -136,6 +178,10 @@ void hitch_profiler_start() {
             }
             thread_resume(g_mainThread);
             fprintf(stderr, "[hitch %.0fms] %s\n", dt / 1e6, line.c_str());
+            static mach_port_t gfx = MACH_PORT_NULL;
+            if (!gfx) gfx = find_thread("UnityGfxDeviceWorker");
+            if (gfx && line.find("futex_wait") != std::string::npos)
+                fprintf(stderr, "    [gfx] %s\n", sample_thread(gfx).c_str());
         }
     }).detach();
 }

@@ -155,8 +155,8 @@ void window_run_event_loop() {
                 jni_post_touch(ACTION_DOWN, 0, sx, sy, e.wheel.timestamp);
                 scrolling = true;
             }
-            sx -= e.wheel.x * dir * k;
-            sy += e.wheel.y * dir * k;
+            sx += e.wheel.x * dir * k;
+            sy -= e.wheel.y * dir * k;
             jni_post_touch(ACTION_MOVE, 0, sx, sy, e.wheel.timestamp);
             lastWheel = SDL_GetTicks();
             break;
