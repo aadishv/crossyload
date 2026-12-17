@@ -16,6 +16,10 @@
 #include <sys/sysctl.h>
 #include <time.h>
 #include <climits>
+#include <cmath>
+#include <algorithm>
+#include <deque>
+#include <vector>
 #include <CoreFoundation/CoreFoundation.h>
 #include <unistd.h>
 #include <mutex>
@@ -400,60 +404,175 @@ static int64_t fields_to_utc(const struct tm* tm) {
     int64_t days = days_from_civil(year, (unsigned)mon + 1, 1) + (tm->tm_mday - 1);
     return days * 86400 + tm->tm_hour * 3600LL + tm->tm_min * 60LL + tm->tm_sec;
 }
-// localtime_r with a per-hour cache (Darwin's checks the tz notify port every call)
-static void fast_localtime(time_t t, struct tm* out) {
-    struct Entry { int64_t hour; long off; int isdst; char zone[8]; };
-    static thread_local Entry cache[64];
-    int64_t hour = t / 3600;
-    Entry& e = cache[hour & 63];
-    if (e.hour != hour || e.zone[0] == 0) {
-        // CFTimeZone answers offset queries without Darwin libc's per-call tzset/getenv
-        static CFTimeZoneRef tz = CFTimeZoneCopyDefault();
-        CFAbsoluteTime at = (CFAbsoluteTime)t - kCFAbsoluteTimeIntervalSince1970;
-        e.hour = hour;
-        e.off = (long)CFTimeZoneGetSecondsFromGMT(tz, at);
-        e.isdst = CFTimeZoneIsDaylightSavingTime(tz, at) ? 1 : 0;
-        static char stdName[8], dstName[8];
-        static std::once_flag once;
-        std::call_once(once, [] {
-            time_t now = time(nullptr);
-            struct tm l;
-            localtime_r(&now, &l);
-            snprintf(stdName, sizeof stdName, "%s", tzname[0]);
-            snprintf(dstName, sizeof dstName, "%s", tzname[1]);
-        });
-        snprintf(e.zone, sizeof e.zone, "%s", e.isdst ? dstName : stdName);
-        if (!e.zone[0]) e.zone[0] = '?';
+// Pure-arithmetic civil breakdown (inverse of days_from_civil). Avoids Darwin's
+// gmtime_r/gmtsub, which calls notify_check_tz/notify_monitor_file on every call.
+static void utc_to_tm(int64_t t, struct tm* out) {
+    int64_t days = t / 86400;
+    int64_t rem = t % 86400;
+    if (rem < 0) { rem += 86400; days--; }
+    int64_t z = days + 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = (int64_t)yoe + era * 400;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    unsigned d = doy - (153 * mp + 2) / 5 + 1;
+    unsigned m = mp < 10 ? mp + 3 : mp - 9;
+    y += (m <= 2);
+    bool leap = (y % 4 == 0) && (y % 100 != 0 || y % 400 == 0);
+    unsigned yday = doy < 306 ? doy + (leap ? 60 : 59) : doy - 306;
+    int wday = (int)((days + 4) % 7);
+    if (wday < 0) wday += 7;
+    out->tm_sec = (int)(rem % 60);
+    rem /= 60;
+    out->tm_min = (int)(rem % 60);
+    out->tm_hour = (int)(rem / 60);
+    out->tm_mday = (int)d;
+    out->tm_mon = (int)m - 1;
+    out->tm_year = (int)(y - 1900);
+    out->tm_wday = wday;
+    out->tm_yday = (int)yday;
+    out->tm_isdst = 0;
+    out->tm_gmtoff = 0;
+    out->tm_zone = (char*)"UTC";
+}
+
+// Interval-cached local timezone lookup: a timezone's (utc_offset, isdst, abbrev)
+// is constant between DST/offset transitions. Caching [start, end) intervals via
+// CFTimeZoneGetNextDaylightSavingTimeTransition turns IL2CPP's 365-day year scans
+// (~1,500+ localtime/mktime/gmtime calls) into ~3-5 CFTimeZone queries total
+// instead of ~35 ms of ICU OlsonTimeZone::getHistoricalOffset + notify_check_tz.
+struct TzInterval {
+    int64_t start; // inclusive
+    int64_t end;   // exclusive (INT64_MAX = no further transition)
+    long off;
+    int isdst;
+    const char* zone;
+};
+
+static const char* tz_intern_abbrev(CFTimeZoneRef tz, CFAbsoluteTime at, std::deque<std::string>& pool) {
+    char buf[32] = "?";
+    if (CFStringRef abbrev = CFTimeZoneCopyAbbreviation(tz, at)) {
+        if (!CFStringGetCString(abbrev, buf, sizeof buf, kCFStringEncodingUTF8) || !buf[0]) {
+            buf[0] = '?'; buf[1] = 0;
+        }
+        CFRelease(abbrev);
     }
-    time_t lt = t + e.off;
-    gmtime_r(&lt, out);
-    out->tm_gmtoff = e.off;
-    out->tm_isdst = e.isdst;
-    static thread_local char zone[8];
-    memcpy(zone, e.zone, 8);
-    out->tm_zone = zone;
+    for (auto& s : pool)
+        if (s == buf) return s.c_str();
+    pool.emplace_back(buf);
+    return pool.back().c_str();
+}
+
+static bool tz_next_transition(CFTimeZoneRef tz, int64_t afterUnix, int64_t& outNext) {
+    constexpr int64_t kMinUnix = -62135596800LL; // 0001-01-01
+    constexpr int64_t kMaxUnix = 253402300800LL; // 9999-12-31
+    if (afterUnix < kMinUnix || afterUnix >= kMaxUnix) return false;
+    CFAbsoluteTime at = (CFAbsoluteTime)afterUnix - kCFAbsoluteTimeIntervalSince1970;
+    CFAbsoluteTime next = CFTimeZoneGetNextDaylightSavingTimeTransition(tz, at);
+    if (next == 0.0) {
+        if (at >= 0.0) return false;
+        if (CFTimeZoneGetSecondsFromGMT(tz, -1.0) == CFTimeZoneGetSecondsFromGMT(tz, 0.0) &&
+            CFTimeZoneIsDaylightSavingTime(tz, -1.0) == CFTimeZoneIsDaylightSavingTime(tz, 0.0))
+            return false;
+    }
+    int64_t nextUnix = (int64_t)llround(next) + (int64_t)kCFAbsoluteTimeIntervalSince1970;
+    if (nextUnix <= afterUnix) return false;
+    outNext = nextUnix;
+    return true;
+}
+
+static TzInterval lookup_tz_slow(int64_t t) {
+    static std::mutex mu;
+    static std::vector<TzInterval> intervals;
+    static std::deque<std::string> zones;
+    static CFTimeZoneRef tz = CFTimeZoneCopyDefault();
+
+    std::lock_guard<std::mutex> lock(mu);
+    auto it = std::upper_bound(intervals.begin(), intervals.end(), t,
+                               [](int64_t val, const TzInterval& iv) { return val < iv.end; });
+    if (it != intervals.end() && it->start <= t) return *it;
+
+    int64_t cur;
+    if (it != intervals.begin() && t - (it - 1)->end <= 400LL * 86400) {
+        cur = (it - 1)->end;
+    } else {
+        cur = (t > -62135596800LL + 200LL * 86400) ? (t - 200LL * 86400) : t;
+        if (it != intervals.begin() && cur < (it - 1)->end) cur = (it - 1)->end;
+    }
+
+    int64_t ivEnd = INT64_MAX;
+    for (int step = 0; step < 16; step++) {
+        int64_t next = 0;
+        if (!tz_next_transition(tz, cur, next)) { ivEnd = INT64_MAX; break; }
+        if (next > t) { ivEnd = next; break; }
+        cur = next;
+    }
+    if (ivEnd <= t) {
+        cur = t;
+        int64_t next = 0;
+        ivEnd = tz_next_transition(tz, t, next) ? next : INT64_MAX;
+    }
+    if (it != intervals.end() && ivEnd > it->start) ivEnd = it->start;
+
+    CFAbsoluteTime at = (CFAbsoluteTime)t - kCFAbsoluteTimeIntervalSince1970;
+    long off = (long)CFTimeZoneGetSecondsFromGMT(tz, at);
+    int isdst = CFTimeZoneIsDaylightSavingTime(tz, at) ? 1 : 0;
+    const char* zone = tz_intern_abbrev(tz, at, zones);
+    TzInterval iv{cur, ivEnd, off, isdst, zone};
+    if (intervals.size() < 2048) intervals.insert(it, iv);
+    return iv;
+}
+
+static TzInterval lookup_tz(int64_t t) {
+    struct LocalCache {
+        TzInterval slot[2] = {{1, 0, 0, 0, nullptr}, {1, 0, 0, 0, nullptr}};
+    };
+    static thread_local LocalCache lc;
+    if (t >= lc.slot[0].start && t < lc.slot[0].end) return lc.slot[0];
+    if (t >= lc.slot[1].start && t < lc.slot[1].end) {
+        std::swap(lc.slot[0], lc.slot[1]);
+        return lc.slot[0];
+    }
+    TzInterval iv = lookup_tz_slow(t);
+    lc.slot[1] = lc.slot[0];
+    lc.slot[0] = iv;
+    return iv;
+}
+
+static void fast_localtime(time_t t, struct tm* out) {
+    TzInterval iv = lookup_tz((int64_t)t);
+    utc_to_tm((int64_t)t + iv.off, out);
+    out->tm_gmtoff = iv.off;
+    out->tm_isdst = iv.isdst;
+    out->tm_zone = (char*)iv.zone;
 }
 // Darwin's mktime binary-searches with ~60 localtime calls and IL2CPP's timezone
 // code calls it in loops (20-40 ms hitches). Pure arithmetic + cached offsets.
 static time_t b_mktime(struct tm* tm) {
     static thread_local long lastOff = LONG_MIN;
-    if (lastOff == LONG_MIN) { struct tm l; fast_localtime(time(nullptr), &l); lastOff = l.tm_gmtoff; }
+    if (lastOff == LONG_MIN) lastOff = lookup_tz((int64_t)time(nullptr)).off;
     int wantDst = tm->tm_isdst;
     int64_t utc = fields_to_utc(tm);
-    time_t t = utc - lastOff;
-    struct tm lt;
-    fast_localtime(t, &lt);
-    if (lt.tm_gmtoff != lastOff) { t = utc - lt.tm_gmtoff; fast_localtime(t, &lt); }
-    if (wantDst >= 0 && lt.tm_isdst != wantDst) { t += lt.tm_isdst ? 3600 : -3600; fast_localtime(t, &lt); }
-    lastOff = lt.tm_gmtoff;
-    *tm = lt;
-    return t;
+    int64_t t = utc - lastOff;
+    TzInterval iv = lookup_tz(t);
+    if (iv.off != lastOff) { t = utc - iv.off; iv = lookup_tz(t); }
+    if (wantDst >= 0 && iv.isdst != wantDst) { t += iv.isdst ? 3600 : -3600; iv = lookup_tz(t); }
+    lastOff = iv.off;
+    utc_to_tm(t + iv.off, tm);
+    tm->tm_gmtoff = iv.off;
+    tm->tm_isdst = iv.isdst;
+    tm->tm_zone = (char*)iv.zone;
+    return (time_t)t;
 }
 static time_t b_timegm(struct tm* tm) {
-    time_t t = fields_to_utc(tm);
-    gmtime_r(&t, tm);
-    return t;
+    int64_t t = fields_to_utc(tm);
+    utc_to_tm(t, tm);
+    return (time_t)t;
 }
+static struct tm* b_gmtime_r(const time_t* t, struct tm* out) { utc_to_tm((int64_t)*t, out); return out; }
+static struct tm* b_gmtime(const time_t* t) { static thread_local struct tm r; utc_to_tm((int64_t)*t, &r); return &r; }
 static struct tm* b_localtime_r(const time_t* t, struct tm* out) { fast_localtime(*t, out); return out; }
 static struct tm* b_localtime(const time_t* t) { static thread_local struct tm r; fast_localtime(*t, &r); return &r; }
 
@@ -521,6 +640,8 @@ void libc_extra_add(SymbolMap& m) {
     m["mktime"] = (void*)b_mktime;
     m["timelocal"] = (void*)b_mktime;
     m["timegm"] = (void*)b_timegm;
+    m["gmtime_r"] = (void*)b_gmtime_r;
+    m["gmtime"] = (void*)b_gmtime;
     m["localtime_r"] = (void*)b_localtime_r;
     m["localtime"] = (void*)b_localtime;
     m["setsockopt"] = (void*)b_setsockopt;
