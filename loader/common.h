@@ -32,6 +32,7 @@ extern HostWindow g_window;
 bool window_create(int w, int h);
 void window_run_event_loop(); // main thread, returns on quit
 void window_request_quit();
+void frame_pacer_wake();
 
 // android_libs.cpp
 void android_libs_register();

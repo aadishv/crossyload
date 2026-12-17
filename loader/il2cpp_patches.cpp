@@ -315,10 +315,15 @@ void il2cpp_tick() {
                  (long long)il2cpp_gc_get_heap_size() >> 20, (long long)il2cpp_gc_get_used_size() >> 20);
     }
     if (!g_targetFps || !icall_set_targetFrameRate) return;
-    if (!icall_get_targetFrameRate || icall_get_targetFrameRate() != g_targetFps) {
-        icall_set_targetFrameRate(g_targetFps);
+    // Let game_thread() do all frame pacing: when targetFrameRate == refreshHz,
+    // Unity's Android Choreographer pacer computes round(refreshHz/target)=1 and
+    // blocks UnityMain in pthread_cond_wait on a separate, unsynchronized timer.
+    // Setting targetFrameRate > 2*refreshHz makes Unity's vsync divider round to 0.
+    int unityTarget = std::max(g_targetFps * 4, 1000);
+    if (!icall_get_targetFrameRate || icall_get_targetFrameRate() != unityTarget) {
+        icall_set_targetFrameRate(unityTarget);
         if (icall_set_vSyncCount) icall_set_vSyncCount(0);
-        LOGI("targetFrameRate -> %d", g_targetFps);
+        LOGI("targetFrameRate -> %d (host pacing %d fps)", unityTarget, g_targetFps);
     }
 }
 

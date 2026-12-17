@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <pthread/qos.h>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <vector>
 #include <set>
 
@@ -112,9 +114,24 @@ void hitch_profiler_start();
 void hitch_frame_begin();
 void hitch_frame_end();
 
+static std::mutex g_paceMutex;
+static std::condition_variable g_paceCv;
+static std::atomic<bool> g_inputWake{false};
+static thread_local bool t_isGameThread = false;
+
+void frame_pacer_wake() {
+    if (t_isGameThread) return;
+    {
+        std::lock_guard<std::mutex> g(g_paceMutex);
+        g_inputWake.store(true, std::memory_order_release);
+    }
+    g_paceCv.notify_one();
+}
+
 // We drive frames ourselves (swap interval 0) so input is sampled immediately
 // before each frame instead of waiting behind a blocking vsync in eglSwapBuffers.
 static void game_thread() {
+    t_isGameThread = true;
     pthread_setname_np("UnityMain");
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     int fps = getenv("CR_FPS") ? atoi(getenv("CR_FPS")) : (int)(g_window.refreshHz + 0.5f);
@@ -124,15 +141,45 @@ static void game_thread() {
     hitch_profiler_start();
     using clock = std::chrono::steady_clock;
     auto period = std::chrono::nanoseconds(1000000000LL / std::max(fps, 1));
+    auto minGap = std::chrono::microseconds(1500);
+    auto spinTail = std::chrono::microseconds(300);
     auto next = clock::now();
+    auto lastStart = next - period;
     for (;;) {
-        // sleep most of the way, spin the last bit for precision
+        // Sleep on a condition variable until shortly before the next frame, or
+        // wake immediately when fresh key/touch input arrives (after minGap).
+        auto earliest = lastStart + minGap;
         auto now = clock::now();
-        if (next - now > std::chrono::microseconds(1500)) std::this_thread::sleep_until(next - std::chrono::microseconds(1000));
-        while (clock::now() < next) {}
-        next += period;
-        if (clock::now() > next) next = clock::now(); // fell behind: don't try to catch up
+        bool wokeEarly = false;
+        if (now < next) {
+            std::unique_lock<std::mutex> lk(g_paceMutex);
+            auto wakeAt = next - spinTail;
+            if (now < wakeAt) {
+                if (g_paceCv.wait_until(lk, wakeAt, [] { return g_inputWake.load(std::memory_order_acquire); })) {
+                    wokeEarly = true;
+                }
+            }
+            lk.unlock();
+            if (wokeEarly) {
+                while (clock::now() < earliest) {
+                    std::this_thread::sleep_until(earliest);
+                }
+            } else {
+                while (clock::now() < next) {
+                    if (g_inputWake.load(std::memory_order_acquire) && clock::now() >= earliest) {
+                        wokeEarly = true;
+                        break;
+                    }
+                }
+            }
+        }
+        g_inputWake.store(false, std::memory_order_relaxed);
         auto t0 = clock::now();
+        lastStart = t0;
+        if (t0 > next + period / 2) next = t0 + period; // fell behind: don't flood back-to-back frames
+        else next += period;
+        auto maxNext = t0 + period + period / 2;
+        if (next > maxNext) next = maxNext; // don't accumulate multi-frame gaps on rapid consecutive wakes
         hitch_frame_begin();
         bool ok = jni_render_frame();
         hitch_frame_end();

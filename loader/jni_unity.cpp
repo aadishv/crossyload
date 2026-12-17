@@ -329,8 +329,11 @@ void jni_post_touch(int action, int pointerId, float x, float y, uint64_t eventN
     e->downTime = g_downTime;
     e->eventTime = now;
     e->hostNs = eventNs;
-    std::lock_guard<std::mutex> g(g_inputMutex);
-    g_input.push_back(e);
+    {
+        std::lock_guard<std::mutex> g(g_inputMutex);
+        g_input.push_back(e);
+    }
+    if (action == 0 || action == 1) frame_pacer_wake();
 }
 
 void jni_post_key(int action, int keycode, uint64_t eventNs) {
@@ -341,8 +344,11 @@ void jni_post_key(int action, int keycode, uint64_t eventNs) {
     e->keyCode = keycode;
     e->downTime = e->eventTime = uptime_ms();
     e->hostNs = eventNs;
-    std::lock_guard<std::mutex> g(g_inputMutex);
-    g_input.push_back(e);
+    {
+        std::lock_guard<std::mutex> g(g_inputMutex);
+        g_input.push_back(e);
+    }
+    frame_pacer_wake();
 }
 
 // Synthetic touch gestures, spread over frames so the game sees a real tap/swipe.
