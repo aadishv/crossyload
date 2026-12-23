@@ -28,6 +28,8 @@ static Il2CppClass* (*il2cpp_class_from_name)(const Il2CppImage*, const char*, c
 static const MethodInfo* (*il2cpp_class_get_method_from_name)(Il2CppClass*, const char*, int);
 static void* (*il2cpp_resolve_icall)(const char*);
 static const MethodInfo* (*il2cpp_class_get_methods)(Il2CppClass*, void**);
+static Il2CppClass* (*il2cpp_class_get_nested_types)(Il2CppClass*, void**);
+static const char* (*il2cpp_class_get_name)(Il2CppClass*);
 struct Il2CppObject;
 struct Il2CppString;
 static Il2CppString* (*il2cpp_string_new)(const char*);
@@ -216,6 +218,7 @@ static Il2CppObject* hk_rc_InitialiseAsync(char* self, const void*) {
     static const MethodInfo* getEnv = find_method_info("HWRemoteConfig.dll", "HipsterWhale.RemoteConfig", "RemoteConfigManager", "get_Environment", 0);
     static const MethodInfo* onInit = find_method_info("HWRemoteConfig.dll", "HipsterWhale.RemoteConfig", "RemoteConfigManager", "OnProviderInitialised", 1);
     static const MethodInfo* onData = find_method_info("HWRemoteConfig.dll", "HipsterWhale.RemoteConfig", "RemoteConfigManager", "OnDataAvailable", 2);
+    static const MethodInfo* onUnchanged = find_method_info("HWRemoteConfig.dll", "HipsterWhale.RemoteConfig", "RemoteConfigManager", "OnDataUnchangedAfterUpdateAttempt", 2);
     if (!isForEnv || !parseAddr || !getEnv) LOGW("remote config: helpers missing (%p %p %p)", (void*)isForEnv, (void*)parseAddr, (void*)getEnv);
     Il2CppObject* list = *(Il2CppObject**)(self + 0x50); // m_Addresses
     const MethodInfo* add = list ? il2cpp_class_get_method_from_name(il2cpp_object_get_class(list), "Add", 1) : nullptr;
@@ -244,6 +247,10 @@ static Il2CppObject* hk_rc_InitialiseAsync(char* self, const void*) {
     int source = 2; // DataSource.Remote
     void* p2[] = {self, &source};
     if (onData) invoke(onData, nullptr, p2);
+    // Boot waits (up to 5 s) for every online provider to finish a remote update
+    // attempt; nothing else reports that for us.
+    if (onUnchanged) invoke(onUnchanged, nullptr, p2);
+    else LOGW("remote config: OnDataUnchangedAfterUpdateAttempt missing, boot will wait 5 s");
     return completed_task();
 }
 
@@ -299,10 +306,44 @@ static void install_no_selection_highlights() {
         LOGW("could not hook UIVisualsController.UpdateVisuals (%p)", m);
 }
 
+// The boot scene shows the logos for a fixed minimum time even when the game has
+// finished loading. Drop the minimum; the boot sequence still waits for loading.
+static void (*orig_BootController_Awake)(char*, const void*);
+static float g_splashSecs = 0;
+static void hook_BootController_Awake(char* self, const void* mi) {
+    float& minimum = *(float*)(self + 0x30); // BootController.minimumSplashDuration
+    LOGI("boot: minimum splash %.2f s -> %.2f s", minimum, g_splashSecs);
+    minimum = g_splashSecs;
+    orig_BootController_Awake(self, mi);
+}
+
+static void install_short_splash() {
+    const char* secs = getenv("CR_SPLASH_SECS"); // negative keeps the game's own duration
+    if (secs) g_splashSecs = (float)atof(secs);
+    if (g_splashSecs < 0) return;
+    void* m = il2cpp_find_method("Assembly-CSharp.dll", "", "BootController", "Awake", 0);
+    if (!m || !(*(void**)&orig_BootController_Awake = hook_function(m, (void*)hook_BootController_Awake)))
+        LOGW("could not hook BootController.Awake (%p)", m);
+}
+
 static void (*icall_set_targetFrameRate)(int);
 static int (*icall_get_targetFrameRate)();
 static void (*icall_set_vSyncCount)(int);
 static int g_targetFps;
+
+// Boot measures which frame rates "work" by setting Application.targetFrameRate and
+// watching ~20 frames of each (0.8 s in total). game_thread() paces every frame at
+// the display rate whatever the game asks for, so that is the only rate that ever
+// passes: say so without measuring.
+// Returns Nullable<bool>: byte 0 = has value, byte 1 = value.
+static uint16_t hook_IsFrameRateSupported(void*, int fps, const void*) { return fps >= g_targetFps ? 0x0101 : 0x0001; }
+
+static void install_skip_fps_test() {
+    if (getenv("CR_FPSTEST")) return;
+    if (!replace_function(il2cpp_find_method("Assembly-CSharp.dll", "HipsterWhale.CrossyRoad.Performance", "PerformanceTest", "IsFrameRateSupported", 1), (void*)hook_IsFrameRateSupported))
+        LOGW("could not replace PerformanceTest.IsFrameRateSupported");
+}
+
 static bool (*il2cpp_gc_is_incremental)();
 static int64_t (*il2cpp_gc_get_heap_size)();
 static int64_t (*il2cpp_gc_get_used_size)();
@@ -405,9 +446,59 @@ static void patch_all_named(const char* image, const char* ns, const char* klass
     LOGI("il2cpp patch: %s.%s: %d methods stubbed", ns, klass, count);
 }
 
+// ---- redundant memory cleanups
+// Replaces direct calls (or, for `insn` == ret, the tail call) to `callee` within the
+// first `bytes` of `code`. Returns how many were patched.
+static int patch_calls(void* code, size_t bytes, void* callee, bool tail, uint32_t insn) {
+    if (!code || !callee) return 0;
+    uint32_t* p = (uint32_t*)code;
+    int count = 0;
+    for (size_t i = 0; i < bytes / 4; i++) {
+        if ((p[i] & 0xFC000000) != (tail ? 0x14000000u : 0x94000000u)) continue;
+        int64_t off = ((int64_t)(p[i] & 0x03FFFFFF) << 38) >> 36;
+        if ((char*)&p[i] + off != (char*)callee) continue;
+        write_code(&p[i], &insn, 1);
+        count++;
+    }
+    return count;
+}
+
+// Bodies of `method` in every nested class whose name starts with `prefix` (coroutine
+// and async state machines; overloads each get their own).
+static std::vector<void*> find_nested_methods(const char* image, const char* ns, const char* klass, const char* prefix, const char* method, int argc) {
+    std::vector<void*> out;
+    auto img = find_image(image);
+    auto k = img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
+    void* iter = nullptr;
+    while (auto n = k ? il2cpp_class_get_nested_types(k, &iter) : nullptr) {
+        if (strncmp(il2cpp_class_get_name(n), prefix, strlen(prefix)) != 0) continue;
+        if (auto m = il2cpp_class_get_method_from_name(n, method, argc)) out.push_back(m->methodPointer);
+    }
+    return out;
+}
+
+// Aimed at low-memory phones: the game unloads unused assets on the first hop of
+// every run (~30 ms stall) although it did so when the run was set up, and restarts
+// do two blocking GCs on top of the one inside that unload.
+static void remove_redundant_cleanups() {
+    if (getenv("CR_KEEP_CLEANUPS")) return;
+    void* unload = il2cpp_find_method("UnityEngine.CoreModule.dll", "UnityEngine", "Resources", "UnloadUnusedAssets", 0);
+    void* collect = il2cpp_find_method("mscorlib.dll", "System", "GC", "Collect", 0);
+    void* start = il2cpp_find_method("Assembly-CSharp.dll", "", "GameController", "DoStartGame", 0);
+    int a = patch_calls(start, 0x150, unload, true, 0xD65F03C0 /* ret */);
+    int b = 0;
+    for (void* restart : find_nested_methods("Assembly-CSharp.dll", "HipsterWhale.CrossyRoad", "GameState", "<RestartGameRoutine>", "MoveNext", 0))
+        b += patch_calls(restart, 0x800, collect, false, 0xD503201F /* nop */);
+    LOGI("redundant cleanups removed: %d at run start, %d at restart", a, b);
+    if (a != 1 || b != 2) LOGW("redundant cleanups: expected 1 and 2");
+}
+
 static void apply_patches() {
     apply_desktop_tweaks();
     install_remote_config();
+    install_short_splash();
+    install_skip_fps_test();
+    remove_redundant_cleanups();
     if (!getenv("CR_SELECTION_HIGHLIGHTS")) install_no_selection_highlights();
     // Every analytics event otherwise throws (and logs) a TypeInitializationException,
     // which costs milliseconds and caused visible hitches during play.
@@ -455,6 +546,7 @@ void il2cpp_preload() {
 #define R(name) *(void**)&name = linker::dlsym(h, #name)
     R(il2cpp_domain_get); R(il2cpp_domain_get_assemblies); R(il2cpp_assembly_get_image);
     R(il2cpp_image_get_name); R(il2cpp_class_from_name); R(il2cpp_class_get_method_from_name); R(il2cpp_resolve_icall);
+    R(il2cpp_class_get_nested_types); R(il2cpp_class_get_name);
     R(il2cpp_class_get_methods); R(il2cpp_method_get_name);
     R(il2cpp_string_new); R(il2cpp_string_chars); R(il2cpp_string_length); R(il2cpp_array_new);
     R(il2cpp_object_get_class); R(il2cpp_runtime_invoke);

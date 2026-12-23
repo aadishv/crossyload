@@ -5,6 +5,7 @@
 #include <chrono>
 #include <algorithm>
 #include <cstring>
+#include <future>
 
 static int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -72,23 +73,20 @@ bool JLooper::run_pending() {
 std::shared_ptr<JLooper> start_looper_thread(ENV* env, const std::string& name) {
     auto l = mk<JLooper>(env, "android/os/Looper");
     l->name = name;
-    std::mutex m;
-    std::condition_variable cv;
-    bool ready = false;
-    std::thread([l, name, &m, &cv, &ready] {
+    // A promise, not a mutex/condvar on this stack: the thread could still be inside
+    // notify_all() after we've returned, scribbling over whatever reused the memory
+    // (crashed ~0.5% of launches).
+    std::promise<void> ready;
+    auto started = ready.get_future();
+    std::thread([l, name, ready = std::move(ready)]() mutable {
         pthread_setname_np(name.substr(0, 63).c_str());
         jni_env();
         t_looper = l;
         l->tid = std::this_thread::get_id();
-        {
-            std::lock_guard<std::mutex> g(m);
-            ready = true;
-        }
-        cv.notify_all();
+        ready.set_value();
         l->run();
     }).detach();
-    std::unique_lock<std::mutex> g(m);
-    cv.wait(g, [&] { return ready; });
+    started.wait();
     return l;
 }
 
@@ -217,6 +215,32 @@ static std::shared_ptr<JMessage> obtain(ENV* env, Object* handler, jint what, ji
 static std::shared_ptr<JLooper> looper_of(Object* o) {
     return o ? std::dynamic_pointer_cast<JLooper>(o->shared_from_this()) : nullptr;
 }
+
+// ------------------------------------------------------------------ choreographer
+
+struct FrameCb { uint64_t id; std::shared_ptr<Object> cb; };
+static std::mutex g_frameCbMutex;
+static std::vector<FrameCb> g_frameCbs;
+static uint64_t g_frameCbId = 0;
+
+// Runs pending doFrame callbacks with the given vsync time; onlyId != 0 limits it
+// to that one, if it hasn't run yet.
+static void fire_frame_callbacks(int64_t vsyncNs, uint64_t onlyId) {
+    std::vector<FrameCb> due;
+    {
+        std::lock_guard<std::mutex> g(g_frameCbMutex);
+        for (auto it = g_frameCbs.begin(); it != g_frameCbs.end();) {
+            if (!onlyId || it->id == onlyId) { due.push_back(std::move(*it)); it = g_frameCbs.erase(it); }
+            else ++it;
+        }
+    }
+    if (due.empty()) return;
+    auto env = ENV::FromJNIEnv(jni_env());
+    for (auto& f : due)
+        java_invoke(env, f.cb, "android/view/Choreographer$FrameCallback", "doFrame", "(J)V", {box_value(env, 'l', jvalue{.j = (jlong)vsyncNs})});
+}
+
+void choreographer_tick(int64_t vsyncNs) { fire_frame_callbacks(vsyncNs, 0); }
 
 void define_runtime(ENV* env) {
     env->GetClass<JLooper>("android/os/Looper");
@@ -456,7 +480,10 @@ void define_runtime(ENV* env) {
     thread->HookInstanceFunction(env, "interrupt", [](ENV*, Object*) {});
     thread->HookInstanceFunction(env, "join", [](ENV*, Object*) {});
 
-    // --- Choreographer (Java): frame callbacks on the owning looper at ~60 Hz
+    // --- Choreographer (Java). Unity derives Time.deltaTime from doFrame's timestamp,
+    // so callbacks are driven by game_thread()'s frame grid (choreographer_tick). A
+    // separate timer beats against the real frame rate: deltaTime then alternates
+    // between 0, 1 and 2 periods and all motion judders at a "perfect" 120 fps.
     struct JChoreographer : Object { std::shared_ptr<JLooper> looper; };
     env->GetClass<JChoreographer>("android/view/Choreographer");
     auto ch = env->GetClass("android/view/Choreographer");
@@ -465,22 +492,26 @@ void define_runtime(ENV* env) {
         c->looper = t_looper ? t_looper : g_uiLooper;
         return c;
     });
-    auto postFrame = [](Object* o, std::shared_ptr<Object> cb, int64_t extraDelay) {
+    auto postFrame = [](Object* o, std::shared_ptr<Object> cb) {
         auto c = as<JChoreographer>(o);
         if (!c || !c->looper) return;
-        int64_t frameMs = std::max<int64_t>(1, (int64_t)(1000 / g_window.refreshHz.load()));
-        int64_t delay = frameMs - now_ms() % frameMs + extraDelay;
-        c->looper->post([cb] {
-            auto env = ENV::FromJNIEnv(jni_env());
-            auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            java_invoke(env, cb, "android/view/Choreographer$FrameCallback", "doFrame", "(J)V", {box_value(env, 'l', jvalue{.j = (jlong)ns})});
-        }, delay, -2, cb.get());
+        uint64_t id;
+        {
+            std::lock_guard<std::mutex> g(g_frameCbMutex);
+            id = ++g_frameCbId;
+            g_frameCbs.push_back({id, cb});
+        }
+        // Fallback for when no frames are being produced (startup, or Unity itself
+        // blocking on a tick): deliver from the looper instead.
+        c->looper->post([id] {
+            fire_frame_callbacks(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), id);
+        }, 50);
     };
-    ch->HookInstanceFunction(env, "postFrameCallback", [postFrame](ENV*, Object* o, std::shared_ptr<Object> cb) { postFrame(o, cb, 0); });
-    ch->HookInstanceFunction(env, "postFrameCallbackDelayed", [postFrame](ENV*, Object* o, std::shared_ptr<Object> cb, jlong d) { postFrame(o, cb, d); });
-    ch->HookInstanceFunction(env, "removeFrameCallback", [](ENV*, Object* o, std::shared_ptr<Object> cb) {
-        auto c = as<JChoreographer>(o);
-        if (c && c->looper) c->looper->remove(-2, cb.get());
+    ch->HookInstanceFunction(env, "postFrameCallback", [postFrame](ENV*, Object* o, std::shared_ptr<Object> cb) { postFrame(o, cb); });
+    ch->HookInstanceFunction(env, "postFrameCallbackDelayed", [postFrame](ENV*, Object* o, std::shared_ptr<Object> cb, jlong) { postFrame(o, cb); });
+    ch->HookInstanceFunction(env, "removeFrameCallback", [](ENV*, Object*, std::shared_ptr<Object> cb) {
+        std::lock_guard<std::mutex> g(g_frameCbMutex);
+        g_frameCbs.erase(std::remove_if(g_frameCbs.begin(), g_frameCbs.end(), [&](const FrameCb& f) { return f.cb == cb; }), g_frameCbs.end());
     });
 
     // --- running things on the UI thread
