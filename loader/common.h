@@ -32,6 +32,8 @@ extern HostWindow g_window;
 bool window_create(int w, int h);
 void window_run_event_loop(); // main thread, returns on quit
 void window_request_quit();
+// Any thread: show the macOS share menu at the cursor. path may be empty.
+void window_share(const std::string& path, const std::string& subject, const std::string& text);
 void frame_pacer_wake();
 
 // android_libs.cpp
