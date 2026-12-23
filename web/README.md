@@ -1,0 +1,37 @@
+# crossyload, web version
+
+Runs the Android build of the game in a browser by translating its arm64 libraries to WebAssembly ahead of
+time. Nothing from the game is in this repo: you build it from your own APKs, and all output stays in `work/`.
+
+    # base.apk and split_config.arm64_v8a.apk in crossyroad/
+    web/build.sh            # toolchain, translate, compress (about 10 minutes the first time)
+    node web/serve.mjs      # http://localhost:8080
+
+The page needs `SharedArrayBuffer`, so it must be served from `localhost` or over HTTPS with the COOP/COEP headers
+`serve.mjs` sends. It uses WebAssembly threads, SIMD, tail calls and `exnref` exceptions (current Chrome/Edge;
+other browsers are untested). Arrow keys or WASD, or tap and swipe. Saves live in IndexedDB.
+
+URL options: `?fps`, `?dpr=1` (render scale cap, default 2), `?ui=0.7` (UI scale), `?net=0` (no remote config),
+`?gldebug` (check every GL call, slow), `?softetc` (force software ETC2), `?env=CR_PERF=1` (frame cost log).
+
+## How it works
+
+- `xlate/`: arm64 to wasm translator (Rust). Links the libraries at fixed addresses, recovers control flow, gives
+  registers typed wasm locals, and emits one module. Guest addresses are linear memory addresses; a function's
+  first word holds its table index, so function pointers just work.
+- `runtime/`: the loader's fake Android layer compiled for arm64 Android with static bionic and translated along
+  with the game. `sys.cpp` implements the Linux syscalls (memory, threads as workers, futexes, signals for the GC,
+  an in-memory filesystem). `gl_web.cpp` encodes GLES calls into a ring.
+- `www/`: `thread.js` runs one guest thread per worker, `gl.js` replays the ring on WebGL2, `audio.js` is the worklet.
+- C++ exceptions are wasm exceptions; `eh.cpp` picks the handler from the compiler's own tables.
+- `patches.txt`: addresses of the managed methods the loader patches, for one specific `libil2cpp.so`. For another
+  game version run `web/all.sh` on arm64 Linux, which runs the loader natively to find them again.
+- `warm.txt`: functions compiled in parallel during loading, so first use does not stutter. `warmlist.py` extends it.
+
+## Testing
+
+- `xlate/test/`: runs real instructions (`gen.py`, `native.c`, `cmp.mjs`) and whole functions (`fn_native.c`,
+  `fn_cmp.mjs`) on the CPU and in wasm and compares registers and memory. Needs arm64 Linux.
+- `web/native.sh`: runs the same runtime natively with GL stubbed, the quickest way to debug it.
+- `test/go.sh SECS [--keys t:code,..] [--taps t:x:y,..] [--shots t,..]`: headless Chromium driver;
+  `test/prof.py` and `test/hitch.py` summarise `--profile_at start:secs`; `test/soak.sh` plays at random.

@@ -5,7 +5,19 @@
 #include "common.h"
 
 #include <mcpelauncher/linker.h>
+#ifdef CROSSY_WEB
+// Code cannot be modified at run time in wasm. A native debugging run logs every patch it applies
+// ("PATCH kind addr target"); the translator applies the same list ahead of time.
+extern "C" int crw_native;
+extern "C" void* crw_hook_orig[64][2]; // {target, address of the original}, filled in by the translator
+#define pthread_jit_write_protect_np(x)
+#define sys_icache_invalidate(p, n) __builtin___clear_cache((char*)(p), (char*)(p) + (n))
+#ifndef MAP_JIT
+#define MAP_JIT 0
+#endif
+#else
 #include <libkern/OSCacheControl.h>
+#endif
 #include <pthread.h>
 #include <cstring>
 #include <vector>
@@ -89,6 +101,10 @@ static const Il2CppImage* find_image(const char* name) {
 }
 
 static bool write_code(void* at, const uint32_t* insns, size_t count) {
+#ifdef CROSSY_WEB
+    if (!crw_native) return true;
+    if (count == 2) LOGI("PATCH ret %p %d", at, insns[0] == 0xD2800020);
+#endif
     pthread_jit_write_protect_np(0);
     memcpy(at, insns, count * 4);
     pthread_jit_write_protect_np(1);
@@ -114,6 +130,13 @@ static uint32_t* g_trampPool;
 static size_t g_trampUsed;
 
 void* hook_function(void* target, void* replacement) {
+#ifdef CROSSY_WEB
+    if (!crw_native) {
+        for (auto& h : crw_hook_orig) if (h[0] == target) return h[1];
+        return nullptr;
+    }
+    LOGI("PATCH hook %p %p", target, replacement);
+#endif
     if (!g_trampPool) {
         g_trampPool = (uint32_t*)mmap(nullptr, 1 << 16, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
         if (g_trampPool == MAP_FAILED) { g_trampPool = nullptr; return nullptr; }
@@ -170,6 +193,9 @@ void* hook_function(void* target, void* replacement) {
 // Point a managed method at a native replacement (absolute jump, no trampoline).
 static bool replace_function(void* target, void* fn) {
     if (!target) return false;
+#ifdef CROSSY_WEB
+    if (crw_native) LOGI("PATCH jump %p %p", target, fn);
+#endif
     uint32_t jump[4] = {0x58000050, 0xD61F0200, 0, 0};
     uint64_t f = (uint64_t)fn;
     memcpy(&jump[2], &f, 8);
@@ -368,9 +394,9 @@ static void apply_desktop_tweaks() {
     // data has loaded", since there's no Play billing); Unity captures a managed stack
     // trace for each, which was a big source of frame hitches. Turn traces off.
     if (auto setTrace = (void (*)(int, int))il2cpp_resolve_icall("UnityEngine.Application::SetStackTraceLogType(UnityEngine.LogType,UnityEngine.StackTraceLogType)")) {
-        if (!getenv("CR_STACKTRACES"))
-            for (int type = 0; type <= 4; type++) setTrace(type, 0);
-        LOGI("log stack traces disabled");
+        const char* traces = getenv("CR_STACKTRACES"); // 1: script-only traces for everything
+        for (int type = 0; type <= 4; type++) setTrace(type, traces ? 1 : 0);
+        LOGI("log stack traces %s", traces ? "enabled" : "disabled");
     }
 
     const char* ui = getenv("CR_UI_SCALE");
@@ -405,7 +431,34 @@ static void patch_all_named(const char* image, const char* ns, const char* klass
     LOGI("il2cpp patch: %s.%s: %d methods stubbed", ns, klass, count);
 }
 
+#ifdef CROSSY_WEB
+// Debugging aid: write "address Namespace.Class::Method" for all compiled managed methods.
+static void dump_methods(const char* path) {
+    void* h = linker::dlopen("libil2cpp.so", 0);
+    auto count = (size_t (*)(const Il2CppImage*))linker::dlsym(h, "il2cpp_image_get_class_count");
+    auto get = (Il2CppClass* (*)(const Il2CppImage*, size_t))linker::dlsym(h, "il2cpp_image_get_class");
+    auto cname = (const char* (*)(Il2CppClass*))linker::dlsym(h, "il2cpp_class_get_name");
+    auto ns = (const char* (*)(Il2CppClass*))linker::dlsym(h, "il2cpp_class_get_namespace");
+    FILE* f = fopen(path, "w");
+    if (!f || !count || !get) return;
+    size_t n = 0, total = 0;
+    auto assemblies = il2cpp_domain_get_assemblies(il2cpp_domain_get(), &n);
+    for (size_t i = 0; i < n; i++) {
+        auto img = il2cpp_assembly_get_image(assemblies[i]);
+        for (size_t c = 0, m = count(img); c < m; c++) {
+            Il2CppClass* k = get(img, c); void* it = nullptr;
+            while (auto me = il2cpp_class_get_methods(k, &it)) if (me->methodPointer) { fprintf(f, "%lx %s.%s::%s\n", (unsigned long)me->methodPointer, ns(k), cname(k), il2cpp_method_get_name(me)); total++; }
+        }
+    }
+    fclose(f);
+    LOGI("dumped %zu managed methods to %s", total, path);
+}
+#endif
+
 static void apply_patches() {
+#ifdef CROSSY_WEB
+    if (const char* p = getenv("CR_DUMP_METHODS")) dump_methods(p);
+#endif
     apply_desktop_tweaks();
     install_remote_config();
     if (!getenv("CR_SELECTION_HIGHLIGHTS")) install_no_selection_highlights();

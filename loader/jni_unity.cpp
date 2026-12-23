@@ -87,11 +87,13 @@ static void define_unity(ENV* env) {
 void jni_init() {
     if (!g_apk.open(paths::apkDir + "/base.apk")) { LOGE("cannot open base.apk"); abort(); }
     g_vm = new VM(true);
+#ifndef CROSSY_WEB // the web runtime is real bionic code, no varargs ABI bridge needed
     void* support = linker::dlopen((paths::root + "/compat/libjnivmsupport.so").c_str(), 0);
     if (!support) { LOGE("libjnivmsupport.so: %s", linker::dlerror()); abort(); }
     *(void**)linker::dlsym(support, "GetJMethodIDSignature") = (void*)&jnivm::GetJMethodIDSignature;
     auto patch = (void (*)(JNINativeInterface&))linker::dlsym(support, "PatchJNINativeInterface");
     g_vm->AddHook([patch](JNINativeInterface& ni) { patch(ni); });
+#endif
     g_vm->initialize();
 
     auto env = g_vm->GetEnv().get();

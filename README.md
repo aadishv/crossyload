@@ -17,3 +17,5 @@ Binary patches applied to the game libraries (`tools/`):
 Environment knobs: `CR_WINDOW=WxH`, `CR_FPS`, `CR_UI_SCALE` (default 0.7),
 `CR_LATENCY=1`, `CR_HITCH=1`, `CR_SHOT=path.bmp`. Logs: `~/Library/Logs/Crossyload.log`.
 Saves: `~/Library/Application Support/Crossyload`.
+
+There is also a browser version, see [web/README.md](web/README.md).

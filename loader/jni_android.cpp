@@ -8,7 +8,9 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#ifdef __APPLE__
 #include <Security/Security.h>
+#endif
 #include <algorithm>
 #include <cstring>
 #include <cctype>
@@ -706,6 +708,7 @@ static std::vector<std::shared_ptr<JCert>> system_roots(ENV* env) {
     static std::vector<std::vector<uint8_t>> ders;
     static std::once_flag once;
     std::call_once(once, [] {
+#ifdef __APPLE__
         CFArrayRef anchors = nullptr;
         if (SecTrustCopyAnchorCertificates(&anchors) == errSecSuccess && anchors) {
             for (CFIndex i = 0; i < CFArrayGetCount(anchors); i++) {
@@ -715,6 +718,7 @@ static std::vector<std::shared_ptr<JCert>> system_roots(ENV* env) {
             }
             CFRelease(anchors);
         }
+#endif
         LOGI("loaded %zu system root certificates", ders.size());
     });
     std::vector<std::shared_ptr<JCert>> out;

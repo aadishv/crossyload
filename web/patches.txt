@@ -1,0 +1,36 @@
+# libil2cpp.so sha256 20d0f8cf542a3c9fbcd04331c2c3150efdf09222922af0419beed786c11eb996
+hook 0x8e94c88 _ZL19hook_SetScaleFactorPvfPKv
+jump 0x7eeb1f8 _ZL21hk_rc_InitialiseAsyncPcPKv
+jump 0x7eeb478 _ZL21hk_rc_TryRefreshAsyncPcPKv
+jump 0x68faf74 _ZL14hk_rc_GetValuePvP12Il2CppStringPKv
+hook 0x676fec8 _ZL36hook_VisualsController_UpdateVisualsPcPKv
+ret 0x68caa80 0
+ret 0x68caae4 0
+ret 0x68caf78 0
+ret 0x68cb078 0
+ret 0x68cb188 0
+ret 0x68cb298 0
+ret 0x68e4970 0
+ret 0x68e49e8 0
+ret 0x68e4a50 0
+ret 0x68e4864 0
+ret 0x68e4924 0
+ret 0x64d99a4 1
+ret 0x64ded34 1
+ret 0x64df704 0
+ret 0x6599164 0
+ret 0x6599610 0
+ret 0x658d5e4 0
+ret 0x656cb50 0
+ret 0x656d0a0 0
+ret 0x656dc34 0
+ret 0x656d334 0
+ret 0x6588ab0 0
+cold 0x62c4c88
+cold 0x62c4e04
+cold 0x62c4c4c
+throw 0x63b36f0
+throw 0x63b391c
+ret 0x63b767c 5
+throw 0x1574ff0
+throw 0x1575220

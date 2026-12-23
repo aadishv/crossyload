@@ -1,0 +1,140 @@
+const $ = i => document.getElementById(i), q = new URLSearchParams(location.search);
+const BOOT = 0x10000, log = [];
+window.crw = { log, crashes: [] };
+let part = '';
+const say = m => { if (!m.startsWith('[') && !m.endsWith('\n') && m.length < 40 && !/^.\//.test(m)) { part += m; return; } m = (part + m).trimEnd(); part = ''; if (!m) return; log.push(m); if (log.length > 5000) log.shift(); console.log(m); };
+const status = (m, p) => { $('m').textContent = m; if (p !== undefined) $('b').firstChild.style.width = p * 100 + '%'; };
+const fail = m => { crw.crashes.push(m); console.error(m); $('e').style.display = 'block'; $('e').textContent += m + '\n'; };
+window.onerror = (m, f, l) => fail(`${m} (${f}:${l})`); window.onunhandledrejection = e => fail(String(e.reason && e.reason.stack || e.reason));
+
+// --- saves live in IndexedDB
+const db = await new Promise((ok, no) => { const r = indexedDB.open('crossyload', 2); r.onupgradeneeded = e => { if (e.oldVersion < 1) r.result.createObjectStore('files'); if (e.oldVersion < 2) r.result.createObjectStore('shaders', { autoIncrement: true }); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+const store = m => db.transaction('files', m).objectStore('files');
+const saved = await new Promise(ok => { const o = [], r = store('readonly').openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return ok(o); o.push([c.key, c.value]); c.continue(); }; });
+
+const seen = await new Promise(ok => { const r = db.transaction('shaders').objectStore('shaders').getAll(); r.onsuccess = () => ok(r.result); r.onerror = () => ok([]); });
+// programs to prelink: those recorded in this browser plus an optional list next to the build (web/test/shaders.sh)
+const shaders = [...new Map([...await fetch('data/shaders.json').then(r => r.ok ? r.json() : []).catch(() => []), ...seen].map(x => [JSON.stringify(x), x])).values()];
+crw.shaders = () => JSON.stringify(shaders);
+// stream a file straight into guest memory: place(size) returns the destination address
+async function into(U8, url, part, base, place) {
+    const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+    const total = +r.headers.get('x-size') || +r.headers.get('content-length'), at = place(total), b = r.body.getReader(); let n = 0;
+    for (;;) { const { done, value } = await b.read(); if (done) break; if (n + value.length > total) throw new Error(url + ': longer than announced'); U8.set(value, at + n); n += value.length; status('Loading', base + part * n / total); }
+    if (n !== total) throw new Error(`${url}: got ${n} of ${total} bytes`);
+    return [at, n];
+}
+// display refresh rate, from the median of some animation frame intervals
+const refresh = new Promise(ok => { const t = []; const f = n => { t.push(n); if (t.length < 24) return requestAnimationFrame(f); const d = t.slice(1).map((x, i) => x - t[i]).sort((a, b) => a - b); const hz = 1000 / d[d.length >> 1]; ok([30, 48, 60, 72, 75, 90, 100, 120, 144, 165, 240].reduce((a, b) => Math.abs(b - hz) < Math.abs(a - hz) ? b : a)); }; requestAnimationFrame(f); setTimeout(() => ok(60), 1500); });
+async function boot() {
+    // (func (try_table (catch_all_ref 0)...)) and a tail call: the two newest features the module needs
+    const wasm = (...b) => WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, b.length + 3, 1, b.length + 1, 0, ...b]));
+    if (!wasm(0x1f, 0x40, 0, 0x0b, 0x0b) || !wasm(0x12, 0, 0x0b)) throw new Error('This browser lacks WebAssembly exnref exceptions or tail calls. Use a current version of Chrome or Edge.');
+    if (!crossOriginIsolated) throw new Error('This page must be served with COOP/COEP headers (use web/serve.mjs).');
+    const T = performance.now(), meta = await (await fetch('data/meta.json')).json();
+    const mem = new WebAssembly.Memory({ initial: meta.pages, maximum: meta.pages, shared: true }), U8 = new Uint8Array(mem.buffer), U32 = new Uint32Array(mem.buffer), F32 = new Float32Array(mem.buffer);
+    const modP = WebAssembly.compileStreaming(fetch('data/game.wasm'));
+    const conf = await fetch('data/firebase.conf').then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
+    let top = meta.pages * 65536; const alloc = n => top = Math.floor((top - n) / 4096) * 4096;
+    { // memory image: parked in the (still unused) heap area, then copied to its segments
+        const [at] = await into(U8, 'data/image.bin', .3, 0, () => 0x20000000), v = new DataView(mem.buffer), n = v.getUint32(at, true); let o = at + 4 + n * 8;
+        for (let i = 0; i < n; i++) { const a = v.getUint32(at + 4 + i * 8, true), s = v.getUint32(at + 8 + i * 8, true); U8.copyWithin(a, o, o + s); o += s; }
+        U8.fill(0, at, o);
+    }
+    const wl = await fetch('data/warm.bin').then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
+    const apk = await into(U8, 'data/base.apk', .5, .3, n => alloc(n + 16));
+    status('Compiling', .85);
+    const module = await modP; say(`[host] module compiled at ${(performance.now() - T | 0)} ms`);
+    // --- guest memory: files at the top, then main stack, then heap
+    const files = [['/game/apk/base.apk', apk], ...(conf && q.get('net') !== '0' ? [['/game/firebase.conf', new Uint8Array(conf)]] : []), ...saved];
+    const enc = new TextEncoder(), tab = alloc(files.length * 16 + 4096);
+    files.forEach(([name, data], i) => { const inMem = Array.isArray(data), p = inMem ? data[0] : alloc(data.length + 16), nm = enc.encode(name), np = alloc(nm.length + 1); if (!inMem) U8.set(data, p); U8.set(nm, np); U32.set([np, nm.length, p, inMem ? data[1] : data.length], (tab >>> 2) + i * 4); });
+    let warmAt = 0, warmN = 0; if (wl && !q.has('nowarm')) { warmN = wl.byteLength >> 2; warmAt = alloc(wl.byteLength); U8.set(new Uint8Array(wl), warmAt); }
+    const stackLo = meta.heapStart, stackHi = stackLo + (8 << 20), B = BOOT >> 2;
+    const cv = $('c'), dpr = Math.min(devicePixelRatio || 1, +(q.get('dpr') || 2));
+    const size = () => [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1];
+    let [W, H] = size(); cv.width = W; cv.height = H;
+    U32.set([stackHi, top, tab, files.length, W, H], B); F32[B + 6] = dpr; F32[B + 7] = crw.hz = await refresh; new Int32Array(mem.buffer)[B + 14] = -new Date().getTimezoneOffset();
+    // --- initial process stack
+    let sp = stackHi - 4096, s = sp + 2048; const put = t => { const b = enc.encode(t); U8.set(b, s); U8[s + b.length] = 0; const p = s; s += b.length + 1; return p; };
+    const V = new BigUint64Array(mem.buffer); let k = sp >> 3; const w = v => V[k++] = BigInt(v);
+    const env = ['PATH=/system/bin', 'ANDROID_ROOT=/system', 'ANDROID_DATA=/data', 'TMPDIR=/tmp', 'TZ=' + tz(), ...(q.get('env') || '').split(',').filter(Boolean), ...(q.get('latency') ? ['CR_LATENCY=1'] : []), ...(q.get('ui') ? ['CR_UI_SCALE=' + q.get('ui')] : [])];
+    w(1); w(put('crossyload')); w(0); env.forEach(e => w(put(e))); w(0);
+    const rnd = s; crypto.getRandomValues(new Uint8Array(16)).forEach(b => U8[s++] = b);
+    for (const [a, v] of [[3, meta.phdr], [4, 56], [5, meta.phnum], [6, 4096], [7, 0], [9, meta.start], [11, 10123], [12, 10123], [13, 10123], [14, 10123], [16, 3], [17, 100], [23, 0], [25, rnd], [26, 0], [0, 0]]) { w(a); w(v); }
+
+    // --- workers
+    const t0 = performance.timeOrigin, idle = [], waiting = []; let count = 0, glw = null;
+    const I32 = new Int32Array(mem.buffer);
+    crw.mem = mem; crw.threads = () => count; crw.idle = () => idle.length;
+    const mk = () => {
+        const t = new Worker('thread.js', { name: 'guest' + count }); count++;
+        t.onmessage = ({ data: { t: k, m, ...d } }) => {
+            switch (k) {
+                case 'log': say(m); break;
+                case 'ready': crw.inst = m; case 'idle': waiting.length ? start(t, waiting.shift()) : idle.push(t); break;
+                case 'spawn': idle.length ? start(idle.pop(), m) : (waiting.push(m), mk()); break;
+                case 'warmed': crw.warmNext(); if (--warming === 0) say(`[host] ${warmN} functions compiled ahead at ${(performance.now() - T | 0)} ms`); break;
+                case 'crash': fail(m); break;
+                case 'exit': say(`[host] exit ${m}`); break;
+                case 'persist': { const st = store('readwrite'); d.data ? st.put(d.data, d.name) : st.delete(d.name); break; }
+            }
+        };
+        t.onerror = e => fail('worker: ' + e.message);
+        t.postMessage({ t: 'init', module, mem, t0 }); return t;
+    };
+    const start = (t, rec) => rec.main || rec.t === 'warm' ? t.postMessage(rec) : t.postMessage({ t: 'run', rec, entry: U32[B + 11] });
+    if (!q.has('stop')) waiting.push({ t: 'main', main: true, start: meta.start, sp });
+    // warm-up in small interleaved slices so that all cores make progress in order of first use
+    let warming = 0; if (warmN) { const W = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)), SL = 512, jobs = []; for (let i = 0; i < warmN; i += SL) jobs.push([warmAt + i * 4, Math.min(SL, warmN - i)]);
+        warming = jobs.length; let running = 0; const next = () => { while (running < W && jobs.length) { const [ptr, n] = jobs.shift(); running++; const rec = { t: 'warm', ptr, n }; idle.length ? start(idle.pop(), rec) : waiting.push(rec); } }; crw.warmNext = () => { running--; next(); }; next(); }
+    for (let i = 0; i < +(q.get('w') || 12); i++) mk(); if (q.has('stop')) return;
+    status('Starting', 1);
+    while (!U32[B + 12]) await new Promise(r => setTimeout(r, 5));
+    glw = new Worker('gl.js', { type: 'module', name: 'gl' });
+    const off = cv.transferControlToOffscreen(); let stats = null;
+    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
+    glw.postMessage({ t: 'init', canvas: off, mem, hdr: U32[B + 12], debug: q.has('gldebug'), softEtc: q.has('softetc'), shaders }, [off]);
+    crw.stats = () => new Promise(r => { stats = r; glw.postMessage({ t: 'stats' }); });
+    crw.dump = (n = 1) => new Promise(r => { crw.ondump = r; glw.postMessage({ t: 'dump', n }); });
+    crw.shot = fbo => new Promise(r => { crw.onshot = r; glw.postMessage({ t: 'shot', fbo }); });
+    crw.png = async fbo => { // framebuffer as a PNG data URL (debugging)
+        const { w, h, px, err } = await crw.shot(fbo), c = new OffscreenCanvas(w, h), x = c.getContext('2d'), im = x.createImageData(w, h);
+        for (let y = 0; y < h; y++) im.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4); for (let i = 3; i < im.data.length; i += 4) im.data[i] = 255;
+        x.putImageData(im, 0, 0); const b = new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); let s = ''; for (const v of b) s += String.fromCharCode(v); return btoa(s);
+    };
+
+    let ac = null;
+    // --- display clock
+    const vs = B + 8, G = U32[B + 12] >> 2; let frames = 0, last = performance.now(), prev = 0; crw.fps = 0;
+    const ft = []; let lf = 0, lt = 0; crw.times = () => { const a = ft.splice(0).sort((x, y) => x - y), q = p => +(a[Math.floor(a.length * p)] || 0).toFixed(1); return { n: a.length, p50: q(.5), p95: q(.95), p99: q(.99), max: +(a.at(-1) || 0).toFixed(1), over25: a.filter(x => x > 25).length, over50: a.filter(x => x > 50).length }; };
+    const tick = () => { { const f = I32[G + 4], n = performance.now(); if (f !== lf) { if (lt) ft.push((n - lt) / Math.max(1, f - lf)); lf = f; lt = n; } } Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+    setInterval(() => { const n = performance.now(), f = I32[G + 4]; crw.fps = (f - prev) * 1000 / (n - last); prev = f; last = n; crw.frames = f; if (q.has('fps')) $('f').textContent = crw.fps.toFixed(0) + ' fps'; if (f > 2) $('s').style.display = 'none'; }, 1000);
+    document.addEventListener('visibilitychange', () => { I32[B + 16] = document.hidden ? 1 : 0; if (ac) document.hidden ? ac.suspend() : ac.resume(); });
+
+    // --- input
+    const push = (type, a, x, y) => { const h = I32[B + 9], p = B + 30 + (h & 255) * 4; I32[p] = type; I32[p + 1] = a; F32[p + 2] = x; F32[p + 3] = y; Atomics.store(I32, B + 9, h + 1); };
+    const pt = (ty, e) => { const r = cv.getBoundingClientRect(); push(ty, 0, (e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height); };
+    let down = null;
+    cv.addEventListener('pointerdown', e => { if (down !== null) return; down = e.pointerId; cv.setPointerCapture(e.pointerId); cv.focus(); pt(0, e); audio(); });
+    cv.addEventListener('pointermove', e => { if (e.pointerId === down) pt(2, e); });
+    const up = e => { if (e.pointerId === down) { down = null; pt(1, e); } }; cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    const KEY = { ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22, KeyW: 51, KeyA: 29, KeyS: 47, KeyD: 32, Space: 62, Enter: 66, Escape: 4 };
+    addEventListener('keydown', e => { const k = KEY[e.code]; if (!k || e.metaKey || e.ctrlKey) return; e.preventDefault(); if (!e.repeat) push(3, k, 0, 0); audio(); });
+    addEventListener('keyup', e => { const k = KEY[e.code]; if (k) push(4, k, 0, 0); });
+    crw.push = push;
+    new ResizeObserver(() => { const [a, b] = size(); if (a === W && b === H) return; W = a; H = b; glw.postMessage({ t: 'resize', w: W, h: H }); I32[B + 4] = W; I32[B + 5] = H; }).observe(cv);
+
+    // --- audio (needs a user gesture)
+    const audio = async () => {
+        if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+        const p = U32[B + 13]; if (!p || !U32[(p >>> 2) + 3]) return;
+        ac = new AudioContext({ sampleRate: U32[(p >>> 2) + 2], latencyHint: 'interactive' }); await ac.audioWorklet.addModule('audio.js');
+        new AudioWorkletNode(ac, 'crossy-out', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { sab: mem.buffer, ptr: p } }).connect(ac.destination); ac.resume();
+    };
+    crw.audio = () => { const p = U32[B + 13] >>> 2; if (!p) return null; const f = F32.slice(p + 4, p + 4 + 32768); let pk = 0, nz = 0; for (const v of f) { const a = Math.abs(v); if (a > pk) pk = a; if (a > 1e-4) nz++; } return { state: ac && ac.state, rate: U32[p + 2], written: U32[p], read: U32[p + 1], buffered: I32[p] - I32[p + 1], peak: +pk.toFixed(3), nonzero: +(nz / f.length).toFixed(2) }; };
+}
+function tz() { // POSIX TZ string for the current offset (no DST rules)
+    const o = new Date().getTimezoneOffset(), a = Math.abs(o); return `LCL${o < 0 ? '-' : ''}${a / 60 | 0}:${String(a % 60).padStart(2, '0')}`;
+}
+boot().catch(e => fail(e.stack || String(e)));

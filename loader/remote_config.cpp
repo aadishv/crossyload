@@ -4,7 +4,9 @@
 // Remote config drives scheduled events (e.g. Pecking Order), ads logic, etc.
 #include "common.h"
 
+#ifndef CROSSY_WEB
 #include <curl/curl.h>
+#endif
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -39,6 +41,12 @@ std::condition_variable g_cv;
 bool g_ready = false;
 std::map<std::string, std::string> g_entries;
 
+#ifdef CROSSY_WEB
+}
+bool web_http_post(const std::string& url, const std::string& body, const std::vector<std::string>& headers, std::string& out);
+namespace {
+bool http_post(const std::string& url, const std::string& body, const std::vector<std::string>& headers, std::string& out) { return web_http_post(url, body, headers, out); }
+#else
 size_t curl_write(char* p, size_t s, size_t n, void* ud) {
     ((std::string*)ud)->append(p, s * n);
     return s * n;
@@ -67,6 +75,8 @@ bool http_post(const std::string& url, const std::string& body, const std::vecto
     }
     return true;
 }
+
+#endif
 
 // Tiny JSON reader: enough for {"entries": {"k": "v", ...}} and the installations response.
 struct Json {
@@ -238,7 +248,9 @@ void fetch_thread() {
 } // namespace
 
 void remote_config_start() {
+#ifndef CROSSY_WEB
     curl_global_init(CURL_GLOBAL_DEFAULT);
+#endif
     std::thread(fetch_thread).detach();
 }
 
