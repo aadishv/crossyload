@@ -1,21 +1,15 @@
 # crossyload
 
-Runs the Android build of Crossy Road natively on Apple Silicon macOS: the game's
-arm64 `.so` files are loaded by a bionic-compatible ELF linker, with fake
-Android/Java layers underneath (JNI via libjnivm, EGL/GLES via ANGLE on Metal,
-AAudio via SDL3).
+I was wondering if Clawd could get the Android Crossy Road app to run natively on 
+my Mac. They're both ARM64... how hard can it be?
 
-Put your APKs (base + splits, pulled from a device) in `crossyroad/`, then:
+(also tbh I had forgotten the whole feature apple silicon has where you can 
+natively run iOS apps... on second thought... maybe should've just used that)
 
-    tools/install.sh        # fetch deps, patch libs, build, install ~/Applications/Crossyload.app
+Turns out I still have zero clue how hard it was but Clawd figured it out and now 
+it works, which is really funny. How does it work? That's a great question...
 
-Binary patches applied to the game libraries (`tools/`):
-- `patch_tpidr.py`: bionic's TLS stack-guard reads (`mrs tpidr_el0`) -> `adrp` to the image base.
-- `patch_x18.py`: every use of x18 (zeroed by Darwin on context switch) is moved to a
-  per-thread virtual register in TSD slot 6 via trampolines in a new PT_LOAD segment.
+(the following is according to clawd not me:) put your APKs (base + splits, pulled
+from a device) in `crossyroad/`, then `tools/install.sh`.
 
-Environment knobs: `CR_WINDOW=WxH`, `CR_FPS`, `CR_UI_SCALE` (default 0.7),
-`CR_LATENCY=1`, `CR_HITCH=1`, `CR_SHOT=path.bmp`. Logs: `~/Library/Logs/Crossyload.log`.
-Saves: `~/Library/Application Support/Crossyload`.
-
-There is also a browser version, see [web/README.md](web/README.md).
+There's a browser version too, see [web/README.md](web/README.md).

@@ -47,6 +47,8 @@ HC(1) HC(2) HC(3) HC(4) HC(5) HC(6) HC(7) HC(8) HC(9) HC(10) HC(11)
 #define h_persist(name, nlen, p, n) hc_9((long)(name), (long)(nlen), (long)(p), (long)(n)) // p == 0: delete
 #define h_fetch(req, cap, out, reqlen) hc_10((long)(req), (long)(cap), (long)(out), (long)(reqlen))
 
+#define h_share(p, n, t, tn) hc_11((long)(p), (long)(n), (long)(t), (long)(tn))
+
 void* crw_pages(size_t bytes, size_t align);
 void crw_pages_free(void* p, size_t bytes);
 void* crw_pages_reserve(size_t bytes);

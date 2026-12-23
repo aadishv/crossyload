@@ -35,3 +35,5 @@ URL options: `?fps`, `?dpr=1` (render scale cap, default 2), `?ui=0.7` (UI scale
 - `web/native.sh`: runs the same runtime natively with GL stubbed, the quickest way to debug it.
 - `test/go.sh SECS [--keys t:code,..] [--taps t:x:y,..] [--shots t,..]`: headless Chromium driver;
   `test/prof.py` and `test/hitch.py` summarise `--profile_at start:secs`; `test/soak.sh` plays at random.
+
+`patches.txt` also carries single-instruction patches (`insn`), which the translator applies before reading the code. Unity's clock is driven by whole display refreshes in `main_web.cpp`; `?env=CR_PERF=1` logs how evenly it advances along with main-thread cost. The game's share button opens the browser's share sheet, or downloads the picture where there is none.

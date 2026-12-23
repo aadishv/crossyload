@@ -11,6 +11,7 @@ function hcall(n, sp, a, b, c, d) {
         case 1: { const p = Number(a); post('log', dec.decode(U8.slice(p, p + Number(b)))); return 0n; }
         case 5: post('spawn', Number(a)); return 0n;
         case 6: throw EXIT;
+        case 11: { const p = Number(a), t = Number(c); self.postMessage({ t: 'share', data: b ? U8.slice(p, p + Number(b)) : null, text: dec.decode(U8.slice(t, t + Number(d))) }); return 0n; }
         case 99: if (traced++ < 40) post('log', `[trace] ${[a, b, c, d].map(x => BigInt.asUintN(64, x).toString(16))} ${new Error().stack.split('\n').slice(2).join('\n')}`); return 0n;
         case 7: post('log', '[host] exit ' + a + ' ' + new Error().stack); post('exit', Number(a)); throw EXIT;
         case 8: { const l = Number(b), p = Number(a); for (let o = 0; o < l; o += 65536) { const x = new Uint8Array(Math.min(65536, l - o)); crypto.getRandomValues(x); U8.set(x, p + o); } return 0n; }

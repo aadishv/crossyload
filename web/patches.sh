@@ -3,7 +3,7 @@
 cd "$(dirname "$0")/.."
 ( echo "# libil2cpp.so sha256 $(sha256sum work/lib/libil2cpp.so | cut -c1-64)"
 grep -h 'PATCH' "$1" | sed 's/.*PATCH //' | while read k a t; do
-  if [ $k = ret ]; then echo "$k $a $t"; else sym=$(deps/emsdk/upstream/bin/llvm-nm work/runtime.elf | grep -iE "^0*${t#0x} " | awk '{print $3}' | head -1); [ -n "$sym" ] || { echo "no symbol at $t: log is from another runtime build" >&2; exit 1; }; echo "$k $a $sym"; fi
+  if [ $k = ret ] || [ $k = insn ]; then echo "$k $a $t"; else sym=$(deps/emsdk/upstream/bin/llvm-nm work/runtime.elf | grep -iE "^0*${t#0x} " | awk '{print $3}' | head -1); [ -n "$sym" ] || { echo "no symbol at $t: log is from another runtime build" >&2; exit 1; }; echo "$k $a $sym"; fi
 done # exceptions: raise / resume become wasm throws, stack walking for backtraces is cut off (no return addresses)
 cat <<'P'
 cold 0x62c4c88

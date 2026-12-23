@@ -3,6 +3,11 @@ hook 0x8e94c88 _ZL19hook_SetScaleFactorPvfPKv
 jump 0x7eeb1f8 _ZL21hk_rc_InitialiseAsyncPcPKv
 jump 0x7eeb478 _ZL21hk_rc_TryRefreshAsyncPcPKv
 jump 0x68faf74 _ZL14hk_rc_GetValuePvP12Il2CppStringPKv
+hook 0x64cd8b4 _ZL25hook_BootController_AwakePcPKv
+jump 0x6722bfc _ZL25hook_IsFrameRateSupportedPviPKv
+insn 0x65546a8 d65f03c0
+insn 0x66d1138 d503201f
+insn 0x66d1148 d503201f
 hook 0x676fec8 _ZL36hook_VisualsController_UpdateVisualsPcPKv
 ret 0x68caa80 0
 ret 0x68caae4 0

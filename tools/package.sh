@@ -12,6 +12,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/game/apk"
 cp build/crossyloader "$APP/Contents/MacOS/"
 cp -R game/lib game/compat game/angle "$APP/Contents/Resources/game/"
+[ -d game/shadercache ] && cp -R game/shadercache "$APP/Contents/Resources/game/"
 cp game/firebase.conf "$APP/Contents/Resources/game/" 2>/dev/null || true
 for f in game/apk/*.apk; do cp -L "$f" "$APP/Contents/Resources/game/apk/"; done
 

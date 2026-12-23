@@ -812,7 +812,18 @@ static void define_display(ENV* env) {
     rect->HookInstanceGetterFunction(env, "top", [](Object*) -> jint { return 0; });
 }
 
+// ---- sharing: the NativeShare plugin's Android share sheet -> macOS share menu
+static void define_share(ENV* env) {
+    // Share(context, mediaPath, subject, text, fileProviderAuthority, isImage)
+    env->GetClass("com/yasirkula/unity/NativeShare")->Hook(env, "Share", [](ENV*, Class*, std::shared_ptr<Object>, std::shared_ptr<String> path,
+            std::shared_ptr<String> subject, std::shared_ptr<String> text, std::shared_ptr<String>, jboolean) {
+        LOGI("share: file '%s', subject '%s', text '%s'", sstr(path).c_str(), sstr(subject).c_str(), sstr(text).c_str());
+        window_share(sstr(path), sstr(subject), sstr(text));
+    });
+}
+
 void define_android(ENV* env) {
+    define_share(env);
     define_services(env);
     define_network(env);
     define_display(env);

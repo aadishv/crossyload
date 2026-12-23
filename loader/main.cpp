@@ -114,6 +114,7 @@ static double g_startSecs = std::chrono::duration<double>(std::chrono::steady_cl
 void hitch_profiler_start();
 void hitch_frame_begin();
 void hitch_frame_end();
+void choreographer_tick(int64_t vsyncNs);
 
 // Input wakes the pacer early. A dispatch semaphore rather than
 // std::condition_variable: libc++ throws (and aborts the game thread) on any
@@ -173,6 +174,10 @@ static void game_thread() {
         g_inputWake.store(false, std::memory_order_relaxed);
         auto t0 = clock::now();
         lastStart = t0;
+        // Unity's clock follows this frame's slot on the display grid, not its actual
+        // start (which input wakes move around), so motion advances evenly.
+        auto slot = t0 > next + period / 2 ? t0 : next;
+        choreographer_tick(std::chrono::duration_cast<std::chrono::nanoseconds>(slot.time_since_epoch()).count());
         if (t0 > next + period / 2) next = t0 + period; // fell behind: don't flood back-to-back frames
         else next += period;
         auto maxNext = t0 + period + period / 2;
@@ -224,6 +229,7 @@ static void make_fake_fs(const std::string& root) {
 }
 
 void crash_install();
+void shader_cache_seed();
 void remote_config_start();
 
 int main(int argc, char** argv) {
@@ -272,6 +278,8 @@ int main(int argc, char** argv) {
         {std::string("/data/user/0/") + kPackage, paths::dataDir},
         {std::string("/storage/emulated/0/Android/data/") + kPackage, paths::extDir},
     };
+
+    shader_cache_seed();
 
     int ww = 1280, wh = 800;
     if (const char* w = getenv("CR_WINDOW")) sscanf(w, "%dx%d", &ww, &wh);

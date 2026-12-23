@@ -75,6 +75,43 @@ void window_request_quit() {
     SDL_PushEvent(&e);
 }
 
+void window_share(const std::string& path, const std::string& subject, const std::string& text) {
+    // Captured by value: the block runs later, on the main thread (AppKit requirement).
+    std::string p = path, s = subject, t = text;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            NSMutableArray* items = [NSMutableArray array];
+            if (!p.empty()) {
+                // The game reuses one file for every share, so hand out a private copy
+                // that a slow share target can still read after the next one.
+                NSFileManager* fm = NSFileManager.defaultManager;
+                NSString* src = [fm stringWithFileSystemRepresentation:p.c_str() length:p.size()];
+                NSString* dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"share-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+                NSString* dst = [dir stringByAppendingPathComponent:src.lastPathComponent];
+                NSError* err = nil;
+                if ([fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&err] && [fm copyItemAtPath:src toPath:dst error:&err])
+                    [items addObject:[NSURL fileURLWithPath:dst]];
+                else
+                    LOGW("share: can't copy %s: %s", p.c_str(), err.localizedDescription.UTF8String);
+            }
+            NSString* message = [NSString stringWithUTF8String:(t.empty() ? s : t).c_str()];
+            if (message.length) [items addObject:message];
+            NSView* view = g_nsWindow.contentView;
+            if (!items.count || !view) { LOGW("share: nothing to share"); return; }
+
+            // Anchor to the cursor (the share button), or the window's centre if the
+            // share was triggered from the keyboard with the mouse elsewhere.
+            NSPoint at = [view convertPoint:g_nsWindow.mouseLocationOutsideOfEventStream fromView:nil];
+            if (!NSPointInRect(at, view.bounds)) at = NSMakePoint(NSMidX(view.bounds), NSMidY(view.bounds));
+            static NSSharingServicePicker* picker; // must outlive the menu (no ARC here)
+            [picker release];
+            picker = [[NSSharingServicePicker alloc] initWithItems:items];
+            LOGI("share: showing menu with %lu item(s) at %.0f,%.0f", (unsigned long)items.count, at.x, at.y);
+            [picker showRelativeToRect:NSMakeRect(at.x, at.y, 1, 1) ofView:view preferredEdge:NSRectEdgeMaxY];
+        }
+    });
+}
+
 // Android MotionEvent actions
 enum { ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2 };
 

@@ -74,6 +74,7 @@ pub fn link(a: &[String]) {
         std::fs::write(p, o).unwrap(); println!("wrote native image");
         if !opt.contains_key("wasm") { return }
     }
+    if let Some(p) = opt.get("patches") { let mut n = 0; for l in std::fs::read_to_string(p).unwrap_or_default().lines() { let v: Vec<&str> = l.split_whitespace().collect(); if v.len() == 3 && v[0] == "insn" { let h = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).unwrap(); mem.w32(h(v[1]), h(v[2]) as u32); n += 1 } } println!("{} single instructions patched", n); }
     // --- undo lld's Cortex-A53 erratum 843419 stubs: `b stub` ... stub: `<moved ldr/str>; b back`
     let mut undone = 0;
     for e in &es[1..] { let fs: HashSet<u64> = e.fdes.iter().map(|f| f.start).collect(); for &(s, en) in &e.text { let mut a = s; while a + 4 <= en {
@@ -122,7 +123,7 @@ pub fn link(a: &[String]) {
     for n in ["malloc", "free", "pthread_mutex_lock", "pthread_mutex_unlock"] { funcs[fnof(n).expect(n) as usize].poll = true }
     // --- patches
     let mut pat: Vec<(String, u64, u64)> = vec![]; let mut cold: HashSet<u64> = HashSet::new();
-    if let Some(p) = opt.get("patches") { for l in std::fs::read_to_string(p).unwrap_or_default().lines() { let v: Vec<&str> = l.split_whitespace().collect(); if v.len() < 2 || v[0].starts_with('#') { continue } let a = u64::from_str_radix(v[1].trim_start_matches("0x"), 16).unwrap(); if v[0] == "cold" { cold.insert(a); continue } let b = if v[0] == "throw" { funcs[at[&a] as usize].special = Special::Throw; continue } else if v[0] == "ret" { v[2].parse().unwrap() } else { *rsym.get(v[2]).unwrap_or_else(|| panic!("no symbol {}", v[2])) }; pat.push((v[0].into(), a, b)) } }
+    if let Some(p) = opt.get("patches") { for l in std::fs::read_to_string(p).unwrap_or_default().lines() { let v: Vec<&str> = l.split_whitespace().collect(); if v.len() < 2 || v[0].starts_with('#') || v[0] == "insn" { continue } let a = u64::from_str_radix(v[1].trim_start_matches("0x"), 16).unwrap(); if v[0] == "cold" { cold.insert(a); continue } let b = if v[0] == "throw" { funcs[at[&a] as usize].special = Special::Throw; continue } else if v[0] == "ret" { v[2].parse().unwrap() } else { *rsym.get(v[2]).unwrap_or_else(|| panic!("no symbol {}", v[2])) }; pat.push((v[0].into(), a, b)) } }
     println!("{} patches", pat.len());
     let sys = fnof("crw_syscall"); let poll = fnof("crw_poll"); let eh = fnof("crw_eh_find");
     let mut w = World { mem, funcs, at, ins: vec![], rs: vec![], setjmp, sys, poll, eh, nr: vec![], inl: HashMap::new(), cold, plt };

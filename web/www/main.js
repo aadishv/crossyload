@@ -76,6 +76,7 @@ async function boot() {
                 case 'spawn': idle.length ? start(idle.pop(), m) : (waiting.push(m), mk()); break;
                 case 'warmed': crw.warmNext(); if (--warming === 0) say(`[host] ${warmN} functions compiled ahead at ${(performance.now() - T | 0)} ms`); break;
                 case 'crash': fail(m); break;
+                case 'share': share(d); break;
                 case 'exit': say(`[host] exit ${m}`); break;
                 case 'persist': { const st = store('readwrite'); d.data ? st.put(d.data, d.name) : st.delete(d.name); break; }
             }
@@ -133,6 +134,14 @@ async function boot() {
         new AudioWorkletNode(ac, 'crossy-out', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { sab: mem.buffer, ptr: p } }).connect(ac.destination); ac.resume();
     };
     crw.audio = () => { const p = U32[B + 13] >>> 2; if (!p) return null; const f = F32.slice(p + 4, p + 4 + 32768); let pk = 0, nz = 0; for (const v of f) { const a = Math.abs(v); if (a > pk) pk = a; if (a > 1e-4) nz++; } return { state: ac && ac.state, rate: U32[p + 2], written: U32[p], read: U32[p + 1], buffered: I32[p] - I32[p + 1], peak: +pk.toFixed(3), nonzero: +(nz / f.length).toFixed(2) }; };
+}
+// the game's share button: system share sheet where the browser has one, otherwise save the picture
+async function share({ data, text }) {
+    const png = data && data[0] === 0x89, file = data && new File([data], png ? 'crossyroad.png' : 'crossyroad.jpg', { type: png ? 'image/png' : 'image/jpeg' });
+    const what = file && navigator.canShare && navigator.canShare({ files: [file] }) ? { files: [file], text } : { text };
+    try { if (navigator.share) return await navigator.share(what); } catch (e) { if (e.name === 'AbortError') return; }
+    if (file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
+    else if (text) await navigator.clipboard.writeText(text).catch(() => {});
 }
 function tz() { // POSIX TZ string for the current offset (no DST rules)
     const o = new Date().getTimezoneOffset(), a = Math.abs(o); return `LCL${o < 0 ? '-' : ''}${a / 60 | 0}:${String(a % 60).padStart(2, '0')}`;

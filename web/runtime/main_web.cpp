@@ -19,6 +19,11 @@ HostWindow g_window;
 bool window_create(int, int) { return true; }
 void window_run_event_loop() {}
 void window_request_quit() {}
+void window_share(const std::string& path, const std::string&, const std::string& text) { // the page opens the browser's share sheet
+    std::string data; if (FILE* f = fopen(path.c_str(), "rb")) { char b[65536]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) data.append(b, n); fclose(f); }
+    if (!crw_native) h_share(data.data(), data.size(), text.data(), text.size());
+}
+void choreographer_tick(int64_t vsyncNs);
 void frame_pacer_wake() {}
 void il2cpp_set_target_fps(int fps);
 void remote_config_start();
@@ -124,12 +129,20 @@ int main(int argc, char** argv) {
     LOGI("unity started");
     int nframes = 0, maxFrames = getenv("CR_FRAMES") ? atoi(getenv("CR_FRAMES")) : 0;
     uint32_t seen = b->vsync;
+    int64_t slot = 0; const int64_t period = 1000000000LL / std::max(fps, 1);
     for (;;) {
+        int64_t ticks = 1;
         if (!crw_native) {
             while (b->vsync == seen) crw_futex_wait(&b->vsync, seen, 100000000);
-            seen = b->vsync;
+            ticks = b->vsync - seen; seen = b->vsync;
         } else usleep(8000);
+        // Unity's clock: steps of whole refresh periods, locked slowly to real time so that wake-up jitter
+        // does not reach deltaTime. A stall resynchronises.
+        timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); int64_t now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+        slot += ticks * period; int64_t err = now - slot;
+        slot = err > 2 * period || err < -2 * period ? now : slot + err / 64;
         if (b->hidden) continue;
+        choreographer_tick(slot);
         pump_input();
         scripted_input(nframes);
         if (crw_perf) {
@@ -137,6 +150,11 @@ int main(int argc, char** argv) {
             if (!jni_render_frame()) break;
             v[n++] = (cpu_ns() - c0) / 1e6f; float waited = (crw_main_wait - w0) / 1e6f;
             if (v[n - 1] + waited > 30) LOGI("hitch: frame %d busy %.1f ms, waited %.1f ms, %u gl syncs, %u programs linked in %.1f ms", nframes, v[n - 1], waited, gl_sync_count() - s0, gl_link_count() - l0, (gl_link_ns() - m0) / 1e6);
+            static float (*deltaTime)() = [] { // how evenly the game's clock advances
+                auto resolve = (void* (*)(const char*))linker::dlsym(linker::dlopen("libil2cpp.so", 0), "il2cpp_resolve_icall");
+                return resolve ? (float (*)())resolve("UnityEngine.Time::get_deltaTime") : nullptr; }();
+            static int uneven; if (deltaTime && fabsf(deltaTime() * 1000 - period / 1e6f) > 3) uneven++;
+            if (n == 240) { LOGI("perf: deltaTime off by more than 3 ms in %d of 240 frames", uneven); uneven = 0; }
             if (n == 240) { std::sort(v, v + n); float s = 0; for (float x : v) s += x; LOGI("perf: main thread busy ms/frame avg %.2f p50 %.2f p90 %.2f p99 %.2f max %.1f (frame %d)", s / n, v[120], v[216], v[237], v[239], nframes); n = 0; }
         } else if (!jni_render_frame()) break;
         if (++nframes == maxFrames) { LOGI("%d frames done", nframes); _exit(0); }
