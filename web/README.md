@@ -14,6 +14,9 @@ other browsers are untested). Arrow keys or WASD, or tap and swipe. Saves live i
 URL options: `?fps`, `?dpr=1` (render scale cap, default 2), `?ui=0.7` (UI scale), `?net=0` (no remote config),
 `?gldebug` (check every GL call, slow), `?softetc` (force software ETC2), `?env=CR_PERF=1` (frame cost log).
 
+`web/deploy.sh` uploads the three large files to S3 (`BUCKET`, needs public `GetObject` and CORS for the site) under
+content-hashed keys and deploys the page to Vercel, e.g. `web/deploy.sh --prod`. `SKIP_PACK=1` reuses the last compression.
+
 ## How it works
 
 - `xlate/`: arm64 to wasm translator (Rust). Links the libraries at fixed addresses, recovers control flow, gives

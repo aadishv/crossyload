@@ -17,9 +17,9 @@ const seen = await new Promise(ok => { const r = db.transaction('shaders').objec
 const shaders = [...new Map([...await fetch('data/shaders.json').then(r => r.ok ? r.json() : []).catch(() => []), ...seen].map(x => [JSON.stringify(x), x])).values()];
 crw.shaders = () => JSON.stringify(shaders);
 // stream a file straight into guest memory: place(size) returns the destination address
-async function into(U8, url, part, base, place) {
+async function into(U8, { url, size }, part, base, place) {
     const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-    const total = +r.headers.get('x-size') || +r.headers.get('content-length'), at = place(total), b = r.body.getReader(); let n = 0;
+    const total = size || +r.headers.get('x-size') || +r.headers.get('content-length'), at = place(total), b = r.body.getReader(); let n = 0;
     for (;;) { const { done, value } = await b.read(); if (done) break; if (n + value.length > total) throw new Error(url + ': longer than announced'); U8.set(value, at + n); n += value.length; status('Loading', base + part * n / total); }
     if (n !== total) throw new Error(`${url}: got ${n} of ${total} bytes`);
     return [at, n];
@@ -32,17 +32,18 @@ async function boot() {
     if (!wasm(0x1f, 0x40, 0, 0x0b, 0x0b) || !wasm(0x12, 0, 0x0b)) throw new Error('This browser lacks WebAssembly exnref exceptions or tail calls. Use a current version of Chrome or Edge.');
     if (!crossOriginIsolated) throw new Error('This page must be served with COOP/COEP headers (use web/serve.mjs).');
     const T = performance.now(), meta = await (await fetch('data/meta.json')).json();
+    const big = f => meta.files?.[f] || { url: 'data/' + f }; // web/deploy.sh hosts the large files elsewhere
     const mem = new WebAssembly.Memory({ initial: meta.pages, maximum: meta.pages, shared: true }), U8 = new Uint8Array(mem.buffer), U32 = new Uint32Array(mem.buffer), F32 = new Float32Array(mem.buffer);
-    const modP = WebAssembly.compileStreaming(fetch('data/game.wasm'));
+    const modP = WebAssembly.compileStreaming(fetch(big('game.wasm').url));
     const conf = await fetch('data/firebase.conf').then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
     let top = meta.pages * 65536; const alloc = n => top = Math.floor((top - n) / 4096) * 4096;
     { // memory image: parked in the (still unused) heap area, then copied to its segments
-        const [at] = await into(U8, 'data/image.bin', .3, 0, () => 0x20000000), v = new DataView(mem.buffer), n = v.getUint32(at, true); let o = at + 4 + n * 8;
+        const [at] = await into(U8, big('image.bin'), .3, 0, () => 0x20000000), v = new DataView(mem.buffer), n = v.getUint32(at, true); let o = at + 4 + n * 8;
         for (let i = 0; i < n; i++) { const a = v.getUint32(at + 4 + i * 8, true), s = v.getUint32(at + 8 + i * 8, true); U8.copyWithin(a, o, o + s); o += s; }
         U8.fill(0, at, o);
     }
     const wl = await fetch('data/warm.bin').then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
-    const apk = await into(U8, 'data/base.apk', .5, .3, n => alloc(n + 16));
+    const apk = await into(U8, big('base.apk'), .5, .3, n => alloc(n + 16));
     status('Compiling', .85);
     const module = await modP; say(`[host] module compiled at ${(performance.now() - T | 0)} ms`);
     // --- guest memory: files at the top, then main stack, then heap

@@ -11,7 +11,7 @@ if [ ! -x deps/emsdk/upstream/bin/clang ]; then # only its clang/lld are used
 fi
 if ! ls -d deps/ndk/android-ndk-* >/dev/null 2>&1; then # only the arm64 sysroot and runtime archives are used
     curl -L -o deps/ndk.zip https://dl.google.com/android/repository/android-ndk-r27d-linux.zip
-    unzip -q deps/ndk.zip 'android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/sysroot/*' 'android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*' -d deps/ndk; rm deps/ndk.zip
+    unzip -q -o deps/ndk.zip 'android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/sysroot/*' 'android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*' -d deps/ndk; rm deps/ndk.zip
 fi
 [ -d deps/zlib ] || git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib deps/zlib
 if [ ! -d deps/libjnivm ]; then

@@ -10,3 +10,4 @@ tools/winid
 /web/xlate/target/
 /web/runtime/gl_gen.h
 /web/www/gl_gen.js
+/.vercel/
