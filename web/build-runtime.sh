@@ -10,13 +10,14 @@ F="--target=aarch64-linux-android30 --sysroot=$S/sysroot -O2 -fno-pic -ffixed-x1
 CXX="$F -include web/runtime/include/compat.h -std=c++17 -stdlib=libc++ -fno-delete-null-pointer-checks -fignore-exceptions -Iweb/runtime -Iweb/runtime/include -Iloader -Ideps/libjnivm/include -Ideps/libjnivm/src -Ideps/zlib -DEnableJNIVMGC -DJNI_DEBUG -DJNIVM_FAKE_JNI_SYNTAX=0"
 # keep every libc symbol the game imports
 $B/llvm-nm -D --undefined-only work/lib/*.so 2>/dev/null | awk '/@LIBC/{sub(/@.*/,"",$NF); print "-u " $NF}' | sort -u > $O/keep.rsp
+if command -v ccache >/dev/null; then CC="ccache "; export CCACHE_BASEDIR=$R CCACHE_NOHASHDIR=1; [ -z "$CROSSYLOAD_SHARED" ] || export CCACHE_DIR=$CROSSYLOAD_SHARED/cache/ccache; fi
 cat > $O/build.ninja <<N
 builddir = work/obj
 rule cc
-  command = $B/clang $F -MMD -MF \$out.d -Ideps/zlib -Iweb/runtime -DHAVE_UNISTD_H -c \$in -o \$out
+  command = $CC$B/clang $F -MMD -MF \$out.d -Ideps/zlib -Iweb/runtime -DHAVE_UNISTD_H -c \$in -o \$out
   depfile = \$out.d
 rule cxx
-  command = $B/clang++ $CXX -MMD -MF \$out.d -c \$in -o \$out
+  command = $CC$B/clang++ $CXX -MMD -MF \$out.d -c \$in -o \$out
   depfile = \$out.d
 rule link
   command = work/ld.lld -static -z muldefs --eh-frame-hdr --image-base=0x400000 -z max-page-size=4096 @work/obj/keep.rsp -u __android_log_write -u ptrace -o \$out work/sys/crtbegin_static.o \$in --start-group work/sys/libc++_static.a work/sys/libc++abi.a work/sys/libunwind.a work/sys/libc.a work/sys/libm.a work/sys/libclang_rt.builtins-aarch64-android.a --end-group work/sys/crtend_android.o

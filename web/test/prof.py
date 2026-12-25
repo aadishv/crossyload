@@ -8,7 +8,7 @@ def nm(f):
     if k and int(k[1]) in m: a,n=m[int(k[1])]; return lib(a)+' '+n
     return f['functionName'] or '(anon)'
 res=[]
-for title,p in json.load(open('/tmp/crw/profile.json')):
+for title,p in json.load(open(os.environ.get('CR_TMP','/tmp')+'/crw/profile.json')):
     N={n['id']:n for n in p['nodes']}; par={}
     for n in p['nodes']:
         for c in n.get('children',[]): par[c]=n['id']
