@@ -97,7 +97,7 @@ async function boot() {
         t.onerror = async e => { if (e.message) return fail('worker: ' + e.message); t.terminate(); count--; if (await again('thread.js', n)) mk(n + 1); };
         t.postMessage({ t: 'init', module, mem, t0 }); return t;
     };
-    const start = (t, rec) => rec.main || rec.t === 'warm' ? t.postMessage(rec) : t.postMessage({ t: 'run', rec, entry: U32[B + 11] });
+    const start = (t, rec) => rec.t ? t.postMessage(rec) : t.postMessage({ t: 'run', rec, entry: U32[B + 11] });
     let warmAt = 0, warmN = 0; if (wl && !q.has('nowarm')) { warmN = wl.byteLength >> 2; warmAt = alloc(wl.byteLength); U8.set(new Uint8Array(wl), warmAt); }
     // warm-up in small interleaved slices so that all cores make progress in order of first use
     let warming = 0; const ready = modP.then(m => {
@@ -127,7 +127,7 @@ async function boot() {
     for (const [a, v] of [[3, meta.phdr], [4, 56], [5, meta.phnum], [6, 4096], [7, 0], [9, meta.start], [11, 10123], [12, 10123], [13, 10123], [14, 10123], [16, 3], [17, 100], [23, 0], [25, rnd], [26, 0], [0, 0]]) { w(a); w(v); }
 
     if (q.has('stop')) return;
-    const main = { t: 'main', main: true, start: meta.start, sp }; idle.length ? start(idle.pop(), main) : waiting.unshift(main); // ahead of the warm-up
+    const main = { t: 'main', start: meta.start, sp }; idle.length ? start(idle.pop(), main) : waiting.unshift(main); // ahead of the warm-up
     status('Starting', 1);
     while (!U32[B + 12]) await new Promise(r => setTimeout(r, 5));
     await patience(listed);
