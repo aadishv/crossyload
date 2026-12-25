@@ -72,6 +72,7 @@ static void load_native_image(const char* path) { // debugging on Linux: map the
 
 static void pump_input() {
     CrwBoot* b = CRW_BOOT;
+    uint32_t h = __atomic_load_n(&b->inHead, __ATOMIC_ACQUIRE); if (h - b->inTail > 256) b->inTail = h - 256; // the page overwrote the oldest
     while (b->inTail != __atomic_load_n(&b->inHead, __ATOMIC_ACQUIRE)) {
         CrwInput e = b->in[b->inTail & 255];
         __atomic_store_n(&b->inTail, b->inTail + 1, __ATOMIC_RELEASE);
