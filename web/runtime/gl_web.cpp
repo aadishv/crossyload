@@ -202,7 +202,6 @@ static Prog& prog(unsigned id) {
         if (u.loc >= 0) { p.loc[u.name] = u.loc; auto b = u.name.rfind("[0]"); if (b != std::string::npos && b + 3 == u.name.size()) { std::string t = u.name.substr(0, b); p.loc[t] = u.loc; for (uint32_t k = 1; k < u.size; k++) p.loc[t + "[" + std::to_string(k) + "]"] = u.loc + k; } } }
     n = w();
     for (uint32_t i = 0; i < n; i++) { Blk b; b.name = s(); b.size = w(); b.binding = w(); b.vs = w(); b.fs = w(); uint32_t k = w(); while (k--) b.idx.push_back(w()); p.b.push_back(b); }
-    if (!p.linked) crw_log("[gl] program %u failed to link: %s", id, p.log.c_str());
     return p;
 }
 static void glGetProgramiv(unsigned id, int n, int* v) {
