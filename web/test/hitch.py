@@ -8,7 +8,7 @@ def nm(f):
     return f['functionName'] or '(anon)'
 def busy(p):
     n={x['id']:nm(x['callFrame']) for x in p['nodes']}; return sum(d for s,d in zip(p['samples'],p['timeDeltas']) if n[s] not in('hcall','(program)','(idle)','(root)'))
-P=max((p for t,p in json.load(open('/tmp/crw/profile.json')) if t.startswith('guest')),key=busy)
+P=max((p for t,p in json.load(open(os.environ.get('CR_TMP','/tmp')+'/crw/profile.json')) if t.startswith('guest')),key=busy)
 N={n['id']:n for n in P['nodes']}; par={c:n['id'] for n in P['nodes'] for c in n.get('children',[])}
 wait=lambda s: nm(N[s]['callFrame']) in('hcall','(program)','(idle)')
 fr=[];cur=[];t=0

@@ -2,12 +2,14 @@
 // Headless driver: run.mjs [--secs N] [--shots t1,t2] [--keys "t:code,..."] [--taps "t:x:y,..."] [--url suffix] [--out dir] [--size WxH]
 import { spawn } from 'child_process'; import fs from 'fs'; import zlib from 'zlib';
 const A = Object.fromEntries(process.argv.slice(2).join(' ').split(/\s*--/).filter(Boolean).map(x => { const i = x.indexOf(' '); return i < 0 ? [x, '1'] : [x.slice(0, i), x.slice(i + 1).trim()]; }));
-const secs = +(A.secs || 60), out = A.out || '/tmp/crw', port = +(A.port || 8099); fs.mkdirSync(out, { recursive: true });
+const secs = +(A.secs || 60), TMP = process.env.CR_TMP || '/tmp', out = A.out || TMP + '/crw', port = +(A.port || process.env.CR_PORT || 8099); fs.mkdirSync(out, { recursive: true });
 const srv = spawn(process.execPath, [new URL('../serve.mjs', import.meta.url).pathname, port], { stdio: 'inherit' });
-const prof = A.profile || '/tmp/crw-profile'; if (A.fresh) fs.rmSync(prof, { recursive: true, force: true });
+const prof = A.profile || TMP + '/crw-profile'; if (A.fresh) fs.rmSync(prof, { recursive: true, force: true });
 await new Promise(r => setTimeout(r, 400));
-const chrome = process.env.CHROME || (await import('child_process')).execSync('ls $HOME/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | tail -1', { encoding: 'utf8' }).trim();
-const cr = spawn('systemd-run', ['--user', '--scope', '-q', '-p', 'MemoryMax=' + (process.env.MEM || '4600M'), '-p', 'MemorySwapMax=100M', chrome, '--js-flags=' + (process.env.CHROME ? '' : '--experimental-wasm-exnref ') + (process.env.JSF || ''), '--headless=new', '--no-sandbox', '--password-store=basic', '--ignore-gpu-blocklist', '--enable-gpu', '--use-angle=gles-egl', '--remote-debugging-port=' + (port + 1), '--user-data-dir=' + prof, '--window-size=' + (A.size || '960x600').replace('x', ','), '--autoplay-policy=no-user-gesture-required', '--mute-audio', ...(A.flags ? A.flags.split('|') : []), `http://127.0.0.1:${port}/?${A.url || 'fps'}`], { stdio: ['ignore', 'pipe', 'pipe'] });
+const chrome = process.env.CHROME || (await import('child_process')).execSync('ls $HOME/.cache/ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | tail -1 | grep . || command -v chromium google-chrome | head -1', { encoding: 'utf8' }).trim();
+// without a GPU everything is drawn in software: fine for function, meaningless for frame times
+const gpu = fs.existsSync('/dev/dri') ? ['--ignore-gpu-blocklist', '--enable-gpu', '--use-angle=gles-egl'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+const cr = spawn('systemd-run', ['--user', '--scope', '-q', ...(process.env.CR_SLICE ? ['--slice=' + process.env.CR_SLICE] : []), '-p', 'MemoryMax=' + (process.env.MEM || '4600M'), '-p', 'MemorySwapMax=100M', chrome, '--js-flags=' + (process.env.CHROME ? '' : '--experimental-wasm-exnref ') + (process.env.JSF || ''), '--headless=new', '--no-sandbox', '--password-store=basic', ...gpu, '--remote-debugging-port=' + (port + 1), '--user-data-dir=' + prof, '--window-size=' + (A.size || '960x600').replace('x', ','), '--autoplay-policy=no-user-gesture-required', '--mute-audio', ...(A.flags ? A.flags.split('|') : []), `http://127.0.0.1:${port}/?${A.url || 'fps'}`], { stdio: ['ignore', 'pipe', 'pipe'] });
 const elog = fs.createWriteStream(out + '/chromium.log'); cr.stderr.pipe(elog); cr.stdout.pipe(fs.createWriteStream(out + '/stdout.log'));
 process.on('SIGTERM', () => bye(3)); process.on('uncaughtException', e => { console.log('driver exception ' + e.stack); bye(4); });
 const bye = c => { cr.kill('SIGKILL'); srv.kill(); process.exit(c); };
@@ -50,7 +52,7 @@ if (A.profile_slow) { // --profile_slow ms : once the average main-thread frame 
         await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }); await sleep(1000);
         const ss = [...sess.keys()].filter(k => /^guest/.test(sess.get(k))); for (const k of ss) { await send('Profiler.enable', {}, 8000, k).catch(() => {}); await send('Profiler.setSamplingInterval', { interval: 300 }, 8000, k).catch(() => {}); await send('Profiler.start', {}, 8000, k).catch(() => {}); }
         await sleep(5000); const all = []; for (const k of ss) { const q = await send('Profiler.stop', {}, 60000, k).catch(() => null); if (q) all.push([sess.get(k), q.profile]); }
-        fs.writeFileSync('/tmp/crw/profile.json', JSON.stringify(all)); line(`profiled ${all.length} workers`); bye(0);
+        fs.writeFileSync(out + '/profile.json', JSON.stringify(all)); line(`profiled ${all.length} workers`); bye(0);
     }, 4000);
 }
 evs.sort((a, b) => a[0] - b[0]); const N0 = Date.now();

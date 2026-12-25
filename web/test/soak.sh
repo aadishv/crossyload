@@ -1,6 +1,6 @@
 #!/bin/bash
 # soak.sh minutes : random play with periodic restarts, reports memory, frame times and crashes
-cd "$(dirname "$0")/../.."; exec 9>/tmp/crwsoak.lock; flock -n 9 || { echo 'a soak is already running'; exit 1; }
+cd "$(dirname "$0")/../.."; exec 9>${CR_TMP:-/tmp}/crwsoak.lock; flock -n 9 || { echo 'a soak is already running'; exit 1; }
 M=${1:-15}; S=$((M*60))
 read K T < <(python3 - $S <<'P'
 import random,sys
@@ -12,7 +12,7 @@ while t<S-5:
 print(','.join(k),','.join(taps))
 P
 )
-mkdir -p /tmp/crwsoak; rm -rf /tmp/crwsoak-prof # always a first-time user (storage is per origin, so per port)
-export CHROME; timeout -k 3 $((S+40)) node web/test/run.mjs --secs $S --out /tmp/crwsoak --profile /tmp/crwsoak-prof --port 8199 --size 1280x860 --keys "$K" --taps "$T" --shots "$((S/2)),$((S-3))" --url "env=CR_PERF=1" ${SLOW:+--profile_slow $SLOW} > /tmp/crwsoak/run.log 2>&1 &
-D=$!; while kill -0 $D 2>/dev/null; do sleep 30; P=$(pgrep -f 'type=renderer.*crwsoak-prof' | head -1); [ -n "$P" ] && echo "$(date +%T) $(awk '/VmRSS/{print int($2/1024)"MB"}/VmSwap/{print "swap",int($2/1024)}' /proc/$P/status | tr '\n' ' ')"; done > /tmp/crwsoak/mem.log
-R=$(grep -c 'Restarting game' /tmp/crwsoak/run.log); echo "runs played: $R, errors: $(grep -cE ' ERR |abort\(\)' /tmp/crwsoak/run.log)" | tee -a /tmp/crwsoak/mem.log; [ "$R" -gt 3 ]
+mkdir -p ${CR_TMP:-/tmp}/crwsoak; rm -rf ${CR_TMP:-/tmp}/crwsoak-prof # always a first-time user (storage is per origin, so per port)
+export CHROME; timeout -k 3 $((S+40)) node web/test/run.mjs --secs $S --out ${CR_TMP:-/tmp}/crwsoak --profile ${CR_TMP:-/tmp}/crwsoak-prof --port $((${CR_PORT:-8099}+100)) --size 1280x860 --keys "$K" --taps "$T" --shots "$((S/2)),$((S-3))" --url "env=CR_PERF=1" ${SLOW:+--profile_slow $SLOW} > ${CR_TMP:-/tmp}/crwsoak/run.log 2>&1 &
+D=$!; while kill -0 $D 2>/dev/null; do sleep 30; P=$(pgrep -f 'type=renderer.*crwsoak-prof' | head -1); [ -n "$P" ] && echo "$(date +%T) $(awk '/VmRSS/{print int($2/1024)"MB"}/VmSwap/{print "swap",int($2/1024)}' /proc/$P/status | tr '\n' ' ')"; done > ${CR_TMP:-/tmp}/crwsoak/mem.log
+R=$(grep -c 'Restarting game' ${CR_TMP:-/tmp}/crwsoak/run.log); echo "runs played: $R, errors: $(grep -cE ' ERR |abort\(\)' ${CR_TMP:-/tmp}/crwsoak/run.log)" | tee -a ${CR_TMP:-/tmp}/crwsoak/mem.log; [ "$R" -gt 3 ]
