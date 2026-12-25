@@ -376,29 +376,8 @@ static void install_skip_fps_test() {
         LOGW("could not replace PerformanceTest.IsFrameRateSupported");
 }
 
-static bool (*il2cpp_gc_is_incremental)();
-static int64_t (*il2cpp_gc_get_heap_size)();
-static int64_t (*il2cpp_gc_get_used_size)();
-static int64_t (*il2cpp_gc_get_max_time_slice_ns)();
-
 // Called on the Unity main thread every frame; the game sets 60 fps itself.
 void il2cpp_tick() {
-    static const bool diag = getenv("CR_DIAG") != nullptr;
-    if (diag) {
-        static int n = 0;
-        if (n++ % 600 == 300) {
-            static auto reach = (int (*)())il2cpp_resolve_icall("UnityEngine.Application::get_internetReachability()");
-            static auto inet = (bool (*)(const void*))il2cpp_find_method("Assembly-CSharp.dll", "", "CrossyDeviceInfo", "IsInternetAvailable", 0);
-            LOGI("diag: internetReachability=%d IsInternetAvailable=%d", reach ? reach() : -1, inet ? inet(nullptr) : -1);
-        }
-    }
-    static const bool gcLog = getenv("CR_GCLOG") != nullptr;
-    if (gcLog && il2cpp_gc_get_heap_size) {
-        static int n = 0;
-        if (n++ % 240 == 0)
-            LOGI("gc: incremental=%d slice=%lldus heap=%lldMB used=%lldMB", il2cpp_gc_is_incremental(), (long long)il2cpp_gc_get_max_time_slice_ns() / 1000,
-                 (long long)il2cpp_gc_get_heap_size() >> 20, (long long)il2cpp_gc_get_used_size() >> 20);
-    }
     if (!g_targetFps || !icall_set_targetFrameRate) return;
     // Let game_thread() do all frame pacing: when targetFrameRate == refreshHz,
     // Unity's Android Choreographer pacer computes round(refreshHz/target)=1 and
@@ -704,7 +683,6 @@ void il2cpp_preload() {
     R(il2cpp_class_get_methods); R(il2cpp_method_get_name);
     R(il2cpp_string_new); R(il2cpp_string_chars); R(il2cpp_string_length); R(il2cpp_array_new);
     R(il2cpp_object_get_class); R(il2cpp_runtime_invoke);
-    R(il2cpp_gc_is_incremental); R(il2cpp_gc_get_heap_size); R(il2cpp_gc_get_used_size); R(il2cpp_gc_get_max_time_slice_ns);
 #undef R
     LOGI("libil2cpp preloaded, il2cpp_init hooked (orig %p)", g_hooks[0].value);
 }
