@@ -19,16 +19,13 @@ enum { AAUDIO_CALLBACK_RESULT_STOP = 1 };
 
 struct AAudioStream;
 typedef int32_t (*AAudioDataCallback)(AAudioStream*, void* user, void* data, int32_t frames);
-typedef void (*AAudioErrorCallback)(AAudioStream*, void* user, int32_t error);
 
 struct AAudioStreamBuilder {
     int32_t direction = AAUDIO_DIRECTION_OUTPUT;
     int32_t sampleRate = 0, channels = 0, format = AAUDIO_FORMAT_UNSPECIFIED;
-    int32_t framesPerCallback = 0, bufferCapacity = 0, perfMode = 10, sharing = 1, sessionId = -1;
+    int32_t framesPerCallback = 0;
     AAudioDataCallback dataCb = nullptr;
     void* dataUser = nullptr;
-    AAudioErrorCallback errCb = nullptr;
-    void* errUser = nullptr;
 };
 
 struct AAudioStream {
@@ -68,16 +65,16 @@ static int32_t AAudio_createStreamBuilder(AAudioStreamBuilder** b) { *b = new AA
 static int32_t AAudioStreamBuilder_delete(AAudioStreamBuilder* b) { delete b; return AAUDIO_OK; }
 static void AAudioStreamBuilder_setDeviceId(AAudioStreamBuilder*, int32_t) {}
 static void AAudioStreamBuilder_setDirection(AAudioStreamBuilder* b, int32_t v) { b->direction = v; }
-static void AAudioStreamBuilder_setSharingMode(AAudioStreamBuilder* b, int32_t v) { b->sharing = v; }
+static void AAudioStreamBuilder_setSharingMode(AAudioStreamBuilder*, int32_t) {}
 static void AAudioStreamBuilder_setSampleRate(AAudioStreamBuilder* b, int32_t v) { b->sampleRate = v; }
 static void AAudioStreamBuilder_setChannelCount(AAudioStreamBuilder* b, int32_t v) { b->channels = v; }
 static void AAudioStreamBuilder_setFormat(AAudioStreamBuilder* b, int32_t v) { b->format = v; }
-static void AAudioStreamBuilder_setBufferCapacityInFrames(AAudioStreamBuilder* b, int32_t v) { b->bufferCapacity = v; }
-static void AAudioStreamBuilder_setPerformanceMode(AAudioStreamBuilder* b, int32_t v) { b->perfMode = v; }
+static void AAudioStreamBuilder_setBufferCapacityInFrames(AAudioStreamBuilder*, int32_t) {}
+static void AAudioStreamBuilder_setPerformanceMode(AAudioStreamBuilder*, int32_t) {}
 static void AAudioStreamBuilder_setFramesPerDataCallback(AAudioStreamBuilder* b, int32_t v) { b->framesPerCallback = v; }
-static void AAudioStreamBuilder_setSessionId(AAudioStreamBuilder* b, int32_t v) { b->sessionId = v; }
+static void AAudioStreamBuilder_setSessionId(AAudioStreamBuilder*, int32_t) {}
 static void AAudioStreamBuilder_setDataCallback(AAudioStreamBuilder* b, AAudioDataCallback cb, void* u) { b->dataCb = cb; b->dataUser = u; }
-static void AAudioStreamBuilder_setErrorCallback(AAudioStreamBuilder* b, AAudioErrorCallback cb, void* u) { b->errCb = cb; b->errUser = u; }
+static void AAudioStreamBuilder_setErrorCallback(AAudioStreamBuilder*, void*, void*) {}
 
 static int32_t AAudioStreamBuilder_openStream(AAudioStreamBuilder* b, AAudioStream** out) {
     if (b->direction != AAUDIO_DIRECTION_OUTPUT) return AAUDIO_ERROR_UNAVAILABLE;
