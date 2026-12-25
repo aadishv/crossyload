@@ -118,7 +118,7 @@ async function boot() {
     const cv = $('c'); let ratio, dpr;
     const size = () => (ratio = devicePixelRatio, dpr = Math.min(ratio || 1, +(q.get('dpr') || 2)), [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1]);
     let [W, H] = size(); cv.width = W; cv.height = H;
-    U32.set([stackHi, top, tab, files.length, W, H], B); F32[B + 6] = dpr; F32[B + 7] = crw.hz = await refresh;
+    U32.set([stackHi, top, tab, files.length, W, H], B); F32[B + 6] = dpr; F32[B + 7] = await refresh;
     // --- initial process stack
     let sp = stackHi - 4096, s = sp + 2048; const put = t => { const b = enc.encode(t); U8.set(b, s); U8[s + b.length] = 0; const p = s; s += b.length + 1; return p; };
     const V = new BigUint64Array(mem.buffer); let k = sp >> 3; const w = v => V[k++] = BigInt(v);
