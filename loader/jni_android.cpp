@@ -81,10 +81,10 @@ struct JPrefs : Object {
     }
     void save() {
         std::string tmp = file + ".tmp";
-        {
-            std::ofstream out(tmp);
-            for (auto& v : vals) out << v.second.first << '\t' << esc(v.first) << '\t' << esc(v.second.second) << '\n';
-        }
+        std::ofstream out(tmp);
+        for (auto& v : vals) out << v.second.first << '\t' << esc(v.first) << '\t' << esc(v.second.second) << '\n';
+        out.close();
+        if (!out) { LOGW("could not save %s", file.c_str()); remove(tmp.c_str()); return; } // disk full: keep the last good save
         rename(tmp.c_str(), file.c_str());
     }
 };
@@ -119,6 +119,12 @@ static std::shared_ptr<JPrefs> get_prefs(ENV* env, const std::string& name) {
         LOGI("SharedPreferences(%s): %zu values", name.c_str(), p->vals.size());
     }
     return p;
+}
+
+// Called when the game goes away: write what the game set since its last apply(), as Unity does when Android pauses it.
+void jni_save_prefs() {
+    std::lock_guard<std::mutex> g(g_prefsMutex);
+    for (auto& p : g_prefs) { std::lock_guard<std::mutex> l(p.second->m); p.second->save(); }
 }
 
 static std::shared_ptr<JFile> file_obj(ENV* env, const std::string& path) {

@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
     jni_start_unity();
     LOGI("unity started");
     int nframes = 0, maxFrames = getenv("CR_FRAMES") ? atoi(getenv("CR_FRAMES")) : 0;
-    uint32_t seen = b->vsync;
+    uint32_t seen = b->vsync; bool wasHidden = false;
     int64_t slot = 0; const int64_t period = 1000000000LL / std::max(fps, 1);
     for (;;) {
         int64_t ticks = 1;
@@ -141,7 +141,8 @@ int main(int argc, char** argv) {
         timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); int64_t now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
         slot += ticks * period; int64_t err = now - slot;
         slot = err > 2 * period || err < -2 * period ? now : slot + err / 64;
-        if (b->hidden) continue;
+        if (b->hidden) { if (!wasHidden) jni_save_prefs(); wasHidden = true; continue; } // the tab may never come back
+        wasHidden = false;
         choreographer_tick(slot);
         pump_input();
         scripted_input(nframes);
