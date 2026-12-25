@@ -62,7 +62,7 @@ index dd71499..bc2a1e4 100644
  	auto && nenv = *env;
  	auto && vm = nenv.GetVM();
 diff --git a/src/jnivm/internal/method.cpp b/src/jnivm/internal/method.cpp
-index a9fe678..f1e8085 100644
+index a9fe678..49503d5 100644
 --- a/src/jnivm/internal/method.cpp
 +++ b/src/jnivm/internal/method.cpp
 @@ -4,6 +4,29 @@
@@ -109,19 +109,13 @@ index a9fe678..f1e8085 100644
              }
          }
      } else {
-@@ -51,6 +81,16 @@ jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const cha
+@@ -51,6 +81,10 @@ jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const cha
                  }
              }
          }
 +        // Every class implicitly extends java.lang.Object
 +        if(cur && !isStatic && cur->nativeprefix != "java/lang/Object") {
-+            auto objc = env->FindClass("java/lang/Object");
-+            if(objc && (jclass)cur.get() != objc) {
-+                auto id = GetMethodID<isStatic, true, AllowNative, false>(env, objc, str0, str1);
-+                if(id) {
-+                    return id;
-+                }
-+            }
++            if(auto id = GetMethodID<isStatic, true, AllowNative, false>(env, env->FindClass("java/lang/Object"), str0, str1)) return id;
 +        }
          if(ReturnNull) {
  #ifdef JNI_TRACE
