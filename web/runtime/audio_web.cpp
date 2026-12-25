@@ -26,7 +26,6 @@ SDL_AudioStream* SDL_OpenAudioDeviceStream(int, const SDL_AudioSpec* sp, SDL_Aud
 }
 void SDL_ResumeAudioStreamDevice(SDL_AudioStream* s) { s->on = 1; g_ring.run = 1; crw_futex_wake((uint32_t*)&s->on, 1); }
 void SDL_PauseAudioStreamDevice(SDL_AudioStream* s) { s->on = 0; g_ring.run = 0; }
-void SDL_ClearAudioStream(SDL_AudioStream*) {}
 void SDL_DestroyAudioStream(SDL_AudioStream* s) { s->on = 1; s->dead = true; }
 void SDL_PutAudioStreamData(SDL_AudioStream* s, const void* d, int bytes) {
     int ch = s->spec.channels; bool f = s->spec.format == SDL_AUDIO_F32; int n = bytes / (ch * (f ? 4 : 2)); uint32_t w = g_ring.w;
