@@ -28,6 +28,8 @@ content-hashed keys and deploys the page to Vercel, e.g. `web/deploy.sh --prod`.
   with the game. `sys.cpp` implements the Linux syscalls (memory, threads as workers, futexes, signals for the GC,
   an in-memory filesystem). `gl_web.cpp` encodes GLES calls into a ring.
 - `www/`: `thread.js` runs one guest thread per worker, `gl.js` replays the ring on WebGL2, `audio.js` is the worklet.
+- Loading (`main.js`): a required file that breaks off, or sends nothing for 20 s, is fetched again up to three times, then
+  the page says so and offers to try again. The start waits at most 10 s for each of `shaders.json`, `warm.bin` and `firebase.conf`.
 - C++ exceptions are wasm exceptions; `eh.cpp` picks the handler from the compiler's own tables.
 - `patches.txt`: addresses of the functions the loader patches, for one specific `libil2cpp.so` and `libunity.so`. For another
   game version run `web/all.sh` on arm64 Linux, which runs the loader natively to find them again.
