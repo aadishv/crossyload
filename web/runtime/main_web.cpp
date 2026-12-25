@@ -78,8 +78,9 @@ static void pump_input() {
         if (e.type < 3) jni_post_touch(e.type, 0, e.x, e.y);
         else jni_post_key(e.type - 3, e.a);
     }
-    int W = b->width, H = b->height;
-    if (W != g_window.widthPx || H != g_window.heightPx) { g_window.widthPx = W; g_window.heightPx = H; jni_on_resize(); }
+    float S = b->scale; int W = b->width, H = b->height;
+    // Unity caches Screen.dpi (swipe distance) until a resize, so a new scale alone sends one too
+    if (W != g_window.widthPx || H != g_window.heightPx || S != g_window.scale) { g_window.widthPx = W; g_window.heightPx = H; g_window.scale = S; jni_on_resize(); }
 }
 
 extern "C" { extern int crw_perf; extern int64_t crw_main_wait; }

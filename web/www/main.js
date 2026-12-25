@@ -54,8 +54,8 @@ async function boot() {
     files.forEach(([name, data], i) => { const inMem = Array.isArray(data), p = inMem ? data[0] : alloc(data.length + 16), nm = enc.encode(name), np = alloc(nm.length + 1); if (!inMem) U8.set(data, p); U8.set(nm, np); U32.set([np, nm.length, p, inMem ? data[1] : data.length], (tab >>> 2) + i * 4); });
     let warmAt = 0, warmN = 0; if (wl && !q.has('nowarm')) { warmN = wl.byteLength >> 2; warmAt = alloc(wl.byteLength); U8.set(new Uint8Array(wl), warmAt); }
     const stackLo = meta.heapStart, stackHi = stackLo + (8 << 20), B = BOOT >> 2;
-    const cv = $('c'), dpr = Math.min(devicePixelRatio || 1, +(q.get('dpr') || 2));
-    const size = () => [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1];
+    const cv = $('c'); let ratio, dpr;
+    const size = () => (ratio = devicePixelRatio, dpr = Math.min(ratio || 1, +(q.get('dpr') || 2)), [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1]);
     let [W, H] = size(); cv.width = W; cv.height = H;
     U32.set([stackHi, top, tab, files.length, W, H], B); F32[B + 6] = dpr; F32[B + 7] = crw.hz = await refresh; new Int32Array(mem.buffer)[B + 14] = -new Date().getTimezoneOffset();
     // --- initial process stack
@@ -112,7 +112,8 @@ async function boot() {
     // --- display clock
     const vs = B + 8, G = U32[B + 12] >> 2; let frames = 0, last = performance.now(), prev = 0; crw.fps = 0;
     const ft = []; let lf = 0, lt = 0; crw.times = () => { const a = ft.splice(0).sort((x, y) => x - y), q = p => +(a[Math.floor(a.length * p)] || 0).toFixed(1); return { n: a.length, p50: q(.5), p95: q(.95), p99: q(.99), max: +(a.at(-1) || 0).toFixed(1), over25: a.filter(x => x > 25).length, over50: a.filter(x => x > 50).length }; };
-    const tick = () => { { const f = I32[G + 4], n = performance.now(); if (f !== lf) { if (lt) ft.push((n - lt) / Math.max(1, f - lf)); lf = f; lt = n; } } Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+    const tick = () => { { const f = I32[G + 4], n = performance.now(); if (f !== lf) { if (lt) ft.push((n - lt) / Math.max(1, f - lf)); lf = f; lt = n; } } Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); if (devicePixelRatio !== ratio) fit(); requestAnimationFrame(tick); }; // a new ratio alone does not resize the element, and its media query is not always told
+    requestAnimationFrame(tick);
     setInterval(() => { const n = performance.now(), f = I32[G + 4]; crw.fps = (f - prev) * 1000 / (n - last); prev = f; last = n; crw.frames = f; if (q.has('fps')) $('f').textContent = crw.fps.toFixed(0) + ' fps'; if (f > 2) $('s').style.display = 'none'; }, 1000);
     document.addEventListener('visibilitychange', () => { I32[B + 16] = document.hidden ? 1 : 0; Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); /* no frames come while hidden, but the runtime saves then */ if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 
@@ -128,7 +129,7 @@ async function boot() {
     addEventListener('keydown', e => { const k = KEY[e.code]; if (!k || e.metaKey || e.ctrlKey) return; e.preventDefault(); if (!e.repeat) push(3, k, 0, 0); audio(); });
     addEventListener('keyup', e => { const k = KEY[e.code]; if (k) push(4, k, 0, 0); });
     crw.push = push;
-    new ResizeObserver(() => { const [a, b] = size(); if (a === W && b === H) return; W = a; H = b; glw.postMessage({ t: 'resize', w: W, h: H }); I32[B + 4] = W; I32[B + 5] = H; }).observe(cv);
+    const fit = () => { const [a, b] = size(); F32[B + 6] = dpr; if (a === W && b === H) return; W = a; H = b; glw.postMessage({ t: 'resize', w: W, h: H }); I32[B + 4] = W; I32[B + 5] = H; }; new ResizeObserver(fit).observe(cv);
 
     // --- audio (needs a user gesture)
     const audio = async () => {
