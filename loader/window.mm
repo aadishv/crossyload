@@ -232,6 +232,10 @@ void window_run_event_loop() {
             update_size();
             jni_on_resize();
             break;
+        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+            update_size(); // refresh rate
+            break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (e.button.button == SDL_BUTTON_LEFT) {
                 mouseDown = true;
