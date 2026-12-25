@@ -647,7 +647,7 @@ static void apply_patches() {
 }
 
 // ---- il2cpp_init interception
-static mcpelauncher_hook_t g_hooks[3];
+static mcpelauncher_hook_t g_hooks[2];
 
 static int hook_il2cpp_init(const char* domain) {
     auto orig = (int (*)(const char*))g_hooks[0].value;
@@ -656,18 +656,10 @@ static int hook_il2cpp_init(const char* domain) {
     apply_patches();
     return r;
 }
-static int hook_il2cpp_init_utf16(const char16_t* domain) {
-    auto orig = (int (*)(const char16_t*))g_hooks[1].value;
-    int r = orig(domain);
-    LOGI("il2cpp_init_utf16 -> %d", r);
-    apply_patches();
-    return r;
-}
 
 void il2cpp_preload() {
     g_hooks[0] = {"il2cpp_init", (void*)hook_il2cpp_init};
-    g_hooks[1] = {"il2cpp_init_utf16", (void*)hook_il2cpp_init_utf16};
-    g_hooks[2] = {nullptr, nullptr};
+    g_hooks[1] = {nullptr, nullptr};
     android_dlextinfo ext{};
     ext.flags = ANDROID_DLEXT_MCPELAUNCHER_HOOKS;
     ext.mcpelauncher_hooks = g_hooks;
