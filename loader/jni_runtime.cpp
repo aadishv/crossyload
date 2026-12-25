@@ -89,8 +89,16 @@ void jni_pump_game_looper() {
 struct JProxy : Object {
     enum Kind { Bridge, Reflection } kind;
     jlong ptr;
-    std::vector<std::shared_ptr<Class>> ifaces;
 };
+
+static std::shared_ptr<Object> new_proxy(ENV* env, JProxy::Kind kind, jlong ptr, const std::shared_ptr<Class>& iface) {
+    auto p = mk<JProxy>(env, "java/lang/reflect/Proxy");
+    p->kind = kind;
+    p->ptr = ptr;
+    p->clazz = iface;
+    LOGI("%s proxy %llx for %s", kind == JProxy::Bridge ? "JNIBridge" : "Reflection", (long long)ptr, iface->getName().c_str());
+    return p;
+}
 
 static jobject local(ENV* env, const std::shared_ptr<Object>& o) {
     return o ? (jobject)JNITypes<std::shared_ptr<Object>>::ToJNIReturnType(env, o) : nullptr;
@@ -182,17 +190,7 @@ void define_runtime(ENV* env) {
 
     // --- proxies
     env->GetClass("bitter/jnibridge/JNIBridge")->Hook(env, "newInterfaceProxy", [](ENV* env, Class*, jlong ptr, std::shared_ptr<Array<Class>> ifaces) {
-        auto p = mk<JProxy>(env, "java/lang/reflect/Proxy");
-        p->kind = JProxy::Bridge;
-        p->ptr = ptr;
-        if (ifaces)
-            for (jint i = 0; i < ifaces->getSize(); i++) {
-                std::shared_ptr<Class> c = (*ifaces)[i];
-                p->ifaces.push_back(c);
-            }
-        if (!p->ifaces.empty() && p->ifaces[0]) p->clazz = p->ifaces[0];
-        LOGI("JNIBridge proxy %llx for %s", (long long)ptr, p->ifaces.empty() || !p->ifaces[0] ? "?" : p->ifaces[0]->getName().c_str());
-        return std::static_pointer_cast<Object>(p);
+        return new_proxy(env, JProxy::Bridge, ptr, (*ifaces)[0]);
     });
     env->GetClass("bitter/jnibridge/JNIBridge")->Hook(env, "disableInterfaceProxy", [](ENV*, Class*, std::shared_ptr<Object> o) {
         if (auto p = as<JProxy>(o.get())) p->ptr = 0;
@@ -200,13 +198,7 @@ void define_runtime(ENV* env) {
 
     auto rh = env->GetClass("com/unity3d/player/ReflectionHelper");
     rh->Hook(env, "newProxyInstance", [](ENV* env, Class*, std::shared_ptr<Object>, jlong ptr, std::shared_ptr<Class> iface) {
-        auto p = mk<JProxy>(env, "java/lang/reflect/Proxy");
-        p->kind = JProxy::Reflection;
-        p->ptr = ptr;
-        p->ifaces.push_back(iface);
-        if (iface) p->clazz = iface;
-        LOGI("Reflection proxy %llx for %s", (long long)ptr, iface ? iface->getName().c_str() : "?");
-        return std::static_pointer_cast<Object>(p);
+        return new_proxy(env, JProxy::Reflection, ptr, iface);
     });
     rh->Hook(env, "getMethodID", [](ENV* env, Class*, std::shared_ptr<Class> cls, std::shared_ptr<String> name, std::shared_ptr<String> sig, jboolean isStatic) -> std::shared_ptr<Object> {
         JNIEnv* j = env->GetJNIEnv();
