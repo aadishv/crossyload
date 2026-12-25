@@ -388,10 +388,11 @@ static void drain_input(JNIEnv* jenv) {
     }
     for (auto& e : events) {
         if (auto k = dynamic_cast<JKeyEvent*>(e.get())) {
+            if (k->keyCode == 66) k->keyCode = 62; // the game reads enter as space and escape at once: it would pause a run
             // TouchController actions: Up=1 Down=2 Left=3 Right=4
             int a = 0;
             switch (k->keyCode) {
-            case 19: case 51: case 62: case 66: a = 1; break; // up, W, space, enter
+            case 19: case 51: case 62: a = 1; break;          // up, W, space
             case 20: case 47: a = 2; break;                   // down, S
             case 21: case 29: a = 3; break;                   // left, A
             case 22: case 32: a = 4; break;                   // right, D
