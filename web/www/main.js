@@ -143,7 +143,7 @@ async function boot() {
 async function share({ data, text }) {
     const png = data && data[0] === 0x89, file = data && new File([data], png ? 'crossyroad.png' : 'crossyroad.jpg', { type: png ? 'image/png' : 'image/jpeg' });
     const what = file && navigator.canShare && navigator.canShare({ files: [file] }) ? { files: [file], text } : { text };
-    try { if (navigator.share) return await navigator.share(what); } catch (e) { if (e.name === 'AbortError') return; }
+    try { if (navigator.share) return await navigator.share(what); } catch (e) { if (e.name === 'AbortError' || e.name === 'InvalidStateError') return; } // dismissed, or the sheet is still open
     if (file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
     else if (text) await navigator.clipboard.writeText(text).catch(() => {});
 }
