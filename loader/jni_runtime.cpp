@@ -91,9 +91,6 @@ std::shared_ptr<JLooper> start_looper_thread(ENV* env, const std::string& name) 
     return l;
 }
 
-std::shared_ptr<JLooper> ui_looper() { return g_uiLooper; }
-std::shared_ptr<JLooper> current_looper() { return t_looper; }
-
 void jni_attach_game_looper() {
     auto env = ENV::FromJNIEnv(jni_env());
     t_looper = mk<JLooper>(env, "android/os/Looper");

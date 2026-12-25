@@ -22,11 +22,6 @@ inline std::shared_ptr<String> jstr(const std::string& s) { return std::make_sha
 inline std::string sstr(const std::shared_ptr<String>& s) { return s ? std::string(*s) : std::string(); }
 inline std::string sstr(Object* o) { auto s = dynamic_cast<String*>(o); return s ? std::string(*s) : std::string(); }
 template <class T> inline T* as(Object* o) { return dynamic_cast<T*>(o); }
-inline std::shared_ptr<Object> self_ptr(Object* o) { return o ? o->shared_from_this() : nullptr; }
-inline std::string class_name(Object* o) {
-    auto c = o ? o->clazz.lock() : nullptr;
-    return c ? c->getName() : "?";
-}
 
 void jextends(ENV* env, const char* cls, const char* base);
 
@@ -64,8 +59,6 @@ struct JLooper : Object {
     bool run_pending(); // non-blocking drain (for loopers on externally-driven threads)
 };
 std::shared_ptr<JLooper> start_looper_thread(ENV* env, const std::string& name);
-std::shared_ptr<JLooper> ui_looper();
-std::shared_ptr<JLooper> current_looper();
 
 // Invoke an interface method on a Java object; handles native proxies.
 std::shared_ptr<Object> java_invoke(ENV* env, const std::shared_ptr<Object>& obj, const char* iface, const char* name,
