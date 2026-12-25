@@ -82,7 +82,17 @@ bool http_post(const std::string& url, const std::string& body, const std::vecto
 struct Json {
     const std::string& s;
     size_t i = 0;
+    char at() const { return i < s.size() ? s[i] : 0; } // a cut-off answer leaves i past the end
     void ws() { while (i < s.size() && isspace((unsigned char)s[i])) i++; }
+    bool hex4(unsigned& v) {
+        v = 0;
+        for (int n = 0; n < 4; n++, i++) {
+            char c = at();
+            if (!isxdigit((unsigned char)c)) return false;
+            v = v << 4 | (c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
+        }
+        return true;
+    }
     bool str(std::string& out) {
         ws();
         if (i >= s.size() || s[i] != '"') return false;
@@ -91,16 +101,17 @@ struct Json {
         while (i < s.size() && s[i] != '"') {
             char c = s[i++];
             if (c != '\\') { out += c; continue; }
+            if (i >= s.size()) return false;
             char e = s[i++];
             switch (e) {
             case 'n': out += '\n'; break; case 't': out += '\t'; break; case 'r': out += '\r'; break;
             case 'b': out += '\b'; break; case 'f': out += '\f'; break;
             case 'u': {
-                unsigned cp = std::stoul(s.substr(i, 4), nullptr, 16);
-                i += 4;
+                unsigned cp, lo;
+                if (!hex4(cp)) return false;
                 if (cp >= 0xD800 && cp < 0xDC00 && s.compare(i, 2, "\\u") == 0) {
-                    unsigned lo = std::stoul(s.substr(i + 2, 4), nullptr, 16);
-                    i += 6;
+                    i += 2;
+                    if (!hex4(lo) || lo < 0xDC00 || lo > 0xDFFF) return false;
                     cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                 }
                 if (cp < 0x80) out += (char)cp;
@@ -112,6 +123,7 @@ struct Json {
             default: out += e;
             }
         }
+        if (i >= s.size()) return false;
         i++;
         return true;
     }
@@ -124,12 +136,12 @@ struct Json {
             char close = c == '{' ? '}' : ']';
             i++;
             ws();
-            if (s[i] == close) { i++; return; }
+            if (at() == close) { i++; return; }
             for (;;) {
                 if (c == '{') { std::string k; str(k); ws(); i++; /* : */ }
                 skip();
                 ws();
-                if (s[i] == ',') { i++; continue; }
+                if (at() == ',') { i++; continue; }
                 i++;
                 return;
             }
@@ -139,7 +151,7 @@ struct Json {
     // find value for key in the top-level object; positions i at the value
     bool find(const std::string& key) {
         ws();
-        if (s[i] != '{') return false;
+        if (at() != '{') return false;
         i++;
         for (;;) {
             std::string k;
@@ -148,7 +160,7 @@ struct Json {
             if (k == key) { ws(); return true; }
             skip();
             ws();
-            if (s[i] != ',') return false;
+            if (at() != ',') return false;
             i++;
         }
     }
@@ -158,18 +170,19 @@ bool parse_entries(const std::string& body, std::map<std::string, std::string>& 
     Json j{body};
     if (!j.find("entries")) return false;
     j.ws();
-    if (j.s[j.i] != '{') return false;
+    if (j.at() != '{') return false;
     j.i++;
     for (;;) {
         j.ws();
-        if (j.s[j.i] == '}') break;
+        if (j.at() == '}') break;
         std::string k, v;
         if (!j.str(k)) return false;
         j.ws(); j.i++;
         if (!j.str(v)) return false;
         out[k] = v;
         j.ws();
-        if (j.s[j.i] == ',') { j.i++; continue; }
+        if (j.at() == ',') { j.i++; continue; }
+        if (j.at() != '}') return false;
         break;
     }
     return !out.empty();
@@ -223,7 +236,7 @@ void fetch_thread() {
         if (p != std::string::npos) {
             Json j{inst};
             j.i = inst.find(':', p) + 1;
-            j.str(token);
+            if (!j.str(token)) token.clear();
         }
     }
     std::string fetched;
