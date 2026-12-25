@@ -58,7 +58,7 @@ void JLooper::run_pending() {
     }
 }
 
-std::shared_ptr<JLooper> start_looper_thread(ENV* env, const std::string& name) {
+static std::shared_ptr<JLooper> start_looper_thread(ENV* env, const std::string& name) {
     auto l = mk<JLooper>(env, "android/os/Looper");
     // A promise, not a mutex/condvar on this stack: the thread could still be inside
     // notify_all() after we've returned, scribbling over whatever reused the memory

@@ -3,15 +3,14 @@
 #include "zip.h"
 
 #include <mcpelauncher/linker.h>
-#include <unistd.h>
 #include <chrono>
 #include <set>
 #include <SDL3/SDL_timer.h>
 #include <atomic>
 
 VM* g_vm;
-std::shared_ptr<Object> g_activity, g_player, g_appInfo;
-static std::shared_ptr<Object> g_surface;
+std::shared_ptr<Object> g_activity, g_appInfo;
+static std::shared_ptr<Object> g_player, g_surface;
 extern ZipFile g_apk;
 const char* kPkg = "com.yodo1.crossyroad";
 

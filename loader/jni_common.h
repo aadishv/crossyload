@@ -9,7 +9,7 @@
 using namespace jnivm;
 
 extern VM* g_vm;
-extern std::shared_ptr<Object> g_activity, g_player, g_appInfo;
+extern std::shared_ptr<Object> g_activity, g_appInfo;
 extern const char* kPkg;
 
 template <class T = Object> inline std::shared_ptr<T> mk(ENV* env, const char* cls) {
@@ -51,7 +51,6 @@ struct JLooper : Object {
     void run(); // loop on the current thread
     void run_pending(); // non-blocking drain (for loopers on externally-driven threads)
 };
-std::shared_ptr<JLooper> start_looper_thread(ENV* env, const std::string& name);
 
 // Invoke an interface method on a Java object; handles native proxies.
 std::shared_ptr<Object> java_invoke(ENV* env, const std::shared_ptr<Object>& obj, const char* iface, const char* name,
