@@ -384,4 +384,4 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
 uint32_t gl_sync_count() { return H.stats[0]; }
 uint32_t gl_link_count() { return gli::g_links; }
 int64_t gl_link_ns() { return gli::g_linkNs; }
-void gl_register() { linker::load_library("libEGL.so", egltab()); linker::load_library("libGLESv2.so", gltab()); linker::load_library("libGLESv3.so", gltab()); }
+void gl_register() { linker::load_library("libEGL.so", egltab()); linker::load_library("libGLESv2.so", gltab()); }

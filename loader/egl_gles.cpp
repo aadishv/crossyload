@@ -1,4 +1,4 @@
-// libEGL.so / libGLESv2.so / libGLESv3.so backed by ANGLE (Metal).
+// libEGL.so / libGLESv2.so backed by ANGLE (Metal).
 #include "common.h"
 #include "angle_symbols.h"
 
@@ -392,7 +392,5 @@ void egl_gles_register(const std::string& angleDir) {
         if (void* p = dlsym(g_gles, angle_gl_symbols[i])) gl[angle_gl_symbols[i]] = p;
     for (auto& w : g_glWrappers) gl[w.first] = w.second;
     linker::load_library("libGLESv2.so", gl);
-    linker::load_library("libGLESv3.so", gl);
-    linker::load_library("libGLESv1_CM.so", SymbolMap{});
     LOGI("ANGLE: %zu EGL, %zu GL symbols", egl.size(), gl.size());
 }
