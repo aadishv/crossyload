@@ -9,6 +9,28 @@ const fail = m => { crw.crashes.push(m); console.error(m); if (lost) return; $('
 const again = (f, n) => { if (n < 3) { say(`[host] ${f} could not be loaded, trying again`); return new Promise(r => setTimeout(r, 1000 << n, true)); } const m = `${f} could not be loaded. Check your connection and reload the page.`; if (!crw.crashes.includes(m)) fail(m); return false; };
 window.onerror = (m, f, l) => fail(`${m} (${f}:${l})`); window.onunhandledrejection = e => fail(String(e.reason && e.reason.stack || e.reason));
 
+// --- downloads: a file that breaks off, or sends nothing for 20 s, is fetched again from the start (stored compressed, so a byte range is no use); one that fails for good stops the others
+const quit = new AbortController();
+async function retry(job) {
+    for (let i = 0; ; i++) {
+        const c = new AbortController(); let t; const alive = (s = 20, done) => { clearTimeout(t); if (s) t = setTimeout(() => done?.() || c.abort(new Error(`no data for ${s} s`)), s * 1000); };
+        try { quit.signal.throwIfAborted(); alive(); return await job(AbortSignal.any([c.signal, quit.signal]), alive, i); }
+        catch (e) { c.abort(); if (quit.signal.aborted) throw quit.signal.reason; if (i === 3 || e.final) { quit.abort(e); throw e; } console.warn(`download attempt ${i + 1}: ${e}`); }
+        finally { clearTimeout(t); }
+        await new Promise(ok => { setTimeout(ok, 1000 << i); quit.signal.addEventListener('abort', ok); });
+    }
+}
+const get = async (url, signal) => { const r = await fetch(url, { signal }), s = r.status; if (!r.ok) throw Object.assign(new Error(`${url}: HTTP ${s}`), { final: s < 500 && s !== 408 && s !== 429 }); return r; };
+const length = (r, size) => size || +r.headers.get('x-size') || +r.headers.get('content-length');
+const patience = file => Promise.race([file, new Promise(ok => setTimeout(ok, 10000, null))]); // for files the game can do without, from when they are needed
+// The first attempt hands over the untouched response, which Chrome needs to cache the compiled code. Its bytes can't be watched, so once `rest`, the other files, is in, it must have arrived within 30 s (compiling may take longer).
+const compile = ({ url, size }, rest) => retry(async (signal, alive, i) => {
+    const r = await get(url, signal); if (!i) { alive(0); rest.then(() => alive(30, () => performance.getEntriesByName(r.url).length)); return WebAssembly.compileStreaming(r); }
+    const total = length(r, size); let n = 0;
+    const body = r.body.pipeThrough(new TransformStream({ transform(b, to) { alive(); n += b.length; to.enqueue(b); }, flush() { alive(0); if (total && n !== total) throw new Error(`${url}: got ${n} of ${total} bytes`); } }));
+    return WebAssembly.compileStreaming(new Response(body, { headers: { 'content-type': 'application/wasm' } })).catch(e => { e.final = e instanceof WebAssembly.CompileError; throw e; });
+});
+
 // --- saves live in IndexedDB; without it (db is null) the game starts empty and keeps nothing
 const refused = e => { say(`[host] no saves: ${e}`); $('n').hidden = false; return null; };
 let db = await new Promise((ok, no) => { const r = indexedDB.open('crossyload', 2); r.onupgradeneeded = e => { if (e.oldVersion < 1) r.result.createObjectStore('files'); if (e.oldVersion < 2) r.result.createObjectStore('shaders', { autoIncrement: true }); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }).catch(refused);
@@ -21,12 +43,14 @@ const seen = !db ? [] : await new Promise(ok => { const r = db.transaction('shad
 let shaders = seen; const listed = fetch('data/shaders.json').then(r => r.ok ? r.json() : []).catch(() => []).then(a => { shaders = [...new Map([...a, ...seen].map(x => [JSON.stringify(x), x])).values()]; });
 crw.shaders = () => JSON.stringify(shaders);
 // stream a file straight into guest memory: place(size) returns the destination address, or put(bytes, offset, size) stores the pieces itself
-async function into(U8, { url, size }, part, base, place, put) {
-    const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-    const total = size || +r.headers.get('x-size') || +r.headers.get('content-length'), at = place(total), b = r.body.getReader(); let n = 0;
-    for (;;) { const { done, value } = await b.read(); if (done) break; if (n + value.length > total) throw new Error(url + ': longer than announced'); put ? put(value, n, total) : U8.set(value, at + n); n += value.length; status('Loading', base + part * n / total); }
-    if (n !== total) throw new Error(`${url}: got ${n} of ${total} bytes`);
-    return [at, n];
+function into(U8, { url, size }, part, base, place, put) {
+    let at, total, most = 0;
+    return retry(async (signal, alive) => {
+        const r = await get(url, signal), b = r.body.getReader(); let n = 0; if (at === undefined) at = place(total = length(r, size));
+        for (;;) { alive(); const { done, value } = await b.read(); if (done) break; if (n + value.length > total) throw new Error(url + ': longer than announced'); put ? put(value, n, total) : U8.set(value, at + n); n += value.length; if (n > most) status('Loading', base + part * (most = n) / total); }
+        if (n !== total) throw new Error(`${url}: got ${n} of ${total} bytes`);
+        return [at, n];
+    });
 }
 // image.bin is [n][addr,size]*n, then the segments' data in that order. No second copy in guest memory: pages once written stay resident, zeroed or not
 function segments(U8) {
@@ -45,14 +69,14 @@ async function boot() {
     const wasm = (...b) => WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, b.length + 3, 1, b.length + 1, 0, ...b]));
     if (!wasm(0x1f, 0x40, 0, 0x0b, 0x0b) || !wasm(0x12, 0, 0x0b)) throw new Error('This browser lacks WebAssembly exnref exceptions or tail calls. Use a current version of Chrome or Edge.');
     if (!crossOriginIsolated) throw new Error('This page must be served with COOP/COEP headers (use web/serve.mjs).');
-    const T = performance.now(), meta = await (await fetch('data/meta.json')).json();
+    const T = performance.now(), meta = await retry(async signal => (await get('data/meta.json', signal)).json());
     const big = f => meta.files?.[f] || { url: 'data/' + f }; // web/deploy.sh hosts the large files elsewhere
     const mem = new WebAssembly.Memory({ initial: meta.pages, maximum: meta.pages, shared: true }), U8 = new Uint8Array(mem.buffer), U32 = new Uint32Array(mem.buffer), F32 = new Float32Array(mem.buffer);
-    const modP = WebAssembly.compileStreaming(fetch(big('game.wasm').url));
+    let rest; const modP = compile(big('game.wasm'), new Promise(ok => rest = ok)); modP.catch(() => {}); // its failure ends into() below
     const small = f => fetch('data/' + f).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null), confP = small('firebase.conf'), warmP = small('warm.bin');
     let top = meta.pages * 65536; const alloc = n => top = Math.floor((top - n) / 4096) * 4096;
     await into(U8, big('image.bin'), .3, 0, () => 0, segments(U8));
-    const wl = await warmP;
+    const wl = await patience(warmP);
     // --- workers: up as soon as the module is, so that functions compile while base.apk still downloads
     const t0 = performance.timeOrigin, idle = [], waiting = []; let count = 0, glw = null, module;
     const I32 = new Int32Array(mem.buffer);
@@ -82,12 +106,12 @@ async function boot() {
         if (warmN) { const W = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)), SL = 512, jobs = []; for (let i = 0; i < warmN; i += SL) jobs.push([warmAt + i * 4, Math.min(SL, warmN - i)]);
             warming = jobs.length; let running = 0; const next = () => { while (running < W && jobs.length) { const [ptr, n] = jobs.shift(); running++; const rec = { t: 'warm', ptr, n }; idle.length ? start(idle.pop(), rec) : waiting.push(rec); } }; crw.warmNext = () => { running--; next(); }; next(); }
         for (let i = 0; i < +(q.get('w') || 12); i++) mk();
-    });
-    const apk = await into(U8, big('base.apk'), .5, .3, n => alloc(n + 16));
+    }); ready.catch(() => {});
+    const apk = await into(U8, big('base.apk'), .5, .3, n => alloc(n + 16)); rest();
     status('Compiling', .85);
     await ready;
     // --- guest memory: files at the top, then main stack, then heap
-    const conf = await confP, files = [['/game/apk/base.apk', apk], ...(conf && q.get('net') !== '0' ? [['/game/firebase.conf', new Uint8Array(conf)]] : []), ...saved];
+    const conf = await patience(confP), files = [['/game/apk/base.apk', apk], ...(conf && q.get('net') !== '0' ? [['/game/firebase.conf', new Uint8Array(conf)]] : []), ...saved];
     const enc = new TextEncoder(), tab = alloc(files.length * 16 + 4096);
     files.forEach(([name, data], i) => { const inMem = Array.isArray(data), p = inMem ? data[0] : alloc(data.length + 16), nm = enc.encode(name), np = alloc(nm.length + 1); if (!inMem) U8.set(data, p); U8.set(nm, np); U32.set([np, nm.length, p, inMem ? data[1] : data.length], (tab >>> 2) + i * 4); });
     const stackLo = meta.heapStart, stackHi = stackLo + (8 << 20), B = BOOT >> 2;
@@ -107,7 +131,7 @@ async function boot() {
     const main = { t: 'main', main: true, start: meta.start, sp }; idle.length ? start(idle.pop(), main) : waiting.unshift(main); // ahead of the warm-up
     status('Starting', 1);
     while (!U32[B + 12]) await new Promise(r => setTimeout(r, 5));
-    await listed;
+    await patience(listed);
     let ac = null;
     // the gpu context is gone for good: stop the game behind the frozen picture and leave only the reload button
     const gone = () => { if (lost) return; lost = true; I32[B + 16] = 1; if (ac) ac.suspend(); fail('The GPU context was lost.'); $('s').style.display = 'none'; $('l').style.display = 'flex'; $('l').lastChild.onclick = () => location.reload(); $('l').lastChild.focus(); };
@@ -190,4 +214,7 @@ function lang(tag) { // as Java's Locale.toString(), whose Indonesian is "in"; U
 function tz() { // POSIX TZ string for the current offset (no DST rules)
     const o = new Date().getTimezoneOffset(), a = Math.abs(o); return `LCL${o < 0 ? '-' : ''}${a / 60 | 0}:${String(a % 60).padStart(2, '0')}`;
 }
-boot().catch(e => fail(e.stack || String(e)));
+boot().catch(e => {
+    if (!quit.signal.aborted || e instanceof WebAssembly.CompileError) return fail(e.stack || String(e));
+    crw.crashes.push(String(e)); console.error(e); status('The download failed. Check your connection.'); $('b').hidden = true; $('r').hidden = false;
+});
