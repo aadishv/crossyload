@@ -9,7 +9,7 @@ compileShader S|copyBufferSubData i i i i i|copyTexSubImage2D i i i i i i i i|cu
 drawElements i i i p|drawElementsInstanced i i i p i|enable i|enableVertexAttribArray i|framebufferRenderbuffer i i i R|framebufferTexture2D i i i T i|framebufferTextureLayer i i T i i|frontFace i
 generateMipmap i|linkProgram P|pixelStorei i i|polygonOffset f f|readBuffer i|renderbufferStorage i i i i|renderbufferStorageMultisample i i i i i|samplerParameteri M i i|scissor i i i i
 stencilFuncSeparate i i i i|stencilMask i|stencilOpSeparate i i i i|texParameterf i i f|texParameteri i i i|texStorage2D i i i i i|texStorage3D i i i i i i|uniform1i L i|uniformBlockBinding P i i|useProgram P
-validateProgram P|vertexAttrib4f i f f f f|vertexAttribIPointer i i i i p|vertexAttribPointer i i i i i p|viewport i i i i|clearBufferfi i i f i|beginQuery i Q|endQuery i|bindAttribLocation P i s
+validateProgram P|vertexAttrib4f i f f f f|vertexAttribIPointer i i i i p|vertexAttribPointer i i i i i p|viewport i i i i|clearBufferfi i i f i|beginQuery i Q|endQuery i
 copyTexImage2D i i i i i i i i
 """
 funcs = [x.split() for l in SIMPLE.strip().split('\n') for x in l.split('|')]
@@ -22,10 +22,8 @@ for f in funcs:
     if ':' in n: n, js = n.split(':')
     a = f[1:]
     g = 'gl' + n[0].upper() + n[1:]
-    ct = {'i': 'int', 'f': 'float', 'p': 'const void*', 's': 'const char*'}
+    ct = {'i': 'int', 'f': 'float', 'p': 'const void*'}
     params = ', '.join('%s a%d' % (ct.get(t, 'unsigned'), i) for i, t in enumerate(a))
-    if 's' in a:
-        op += 1; continue
     skip = {'bindBuffer', 'bindBufferBase', 'bindBufferRange', 'linkProgram', 'bindFramebuffer', 'useProgram', 'bindVertexArray', 'pixelStorei','viewport','scissor','activeTexture','bindTexture','bindRenderbuffer','enable','disable'}
     fn = 'static inline void enc_%s' % g if n in skip else 'static void %s' % g
     body = ' '.join('p[%d] = %s;' % (i + 1, 'fbits(a%d)' % i if t == 'f' else '(uint32_t)(uintptr_t)a%d' % i if t == 'p' else '(uint32_t)a%d' % i) for i, t in enumerate(a))
