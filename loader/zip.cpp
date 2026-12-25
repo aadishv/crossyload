@@ -72,13 +72,6 @@ bool ZipFile::read(const std::string& name, std::vector<uint8_t>& out) const {
     return r == Z_STREAM_END;
 }
 
-bool ZipFile::isDir(const std::string& name) const {
-    std::string prefix = name.empty() || name.back() == '/' ? name : name + "/";
-    for (auto& e : entries)
-        if (e.first.compare(0, prefix.size(), prefix) == 0) return true;
-    return false;
-}
-
 std::vector<std::string> ZipFile::list(const std::string& dir) const {
     std::string prefix = dir.empty() || dir.back() == '/' ? dir : dir + "/";
     std::set<std::string> names;
