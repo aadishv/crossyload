@@ -46,7 +46,6 @@ struct JLooper : Object {
     std::mutex m;
     struct Item { int64_t due; std::function<void()> fn; };
     std::deque<Item> q;
-    bool quit = false;
     void* alooper = nullptr; // native ALooper of the thread, woken on post()
     void post(std::function<void()> fn, int64_t delayMs = 0);
     void run(); // loop on the current thread

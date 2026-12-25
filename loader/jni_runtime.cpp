@@ -38,7 +38,6 @@ void JLooper::run() {
         int timeout;
         {
             std::lock_guard<std::mutex> g(m);
-            if (quit) return;
             timeout = q.empty() ? 100 : (int)std::max<int64_t>(0, q.front().due - now_ms());
         }
         if (timeout > 0) looper_poll(std::min(timeout, 100));
@@ -263,9 +262,6 @@ void define_runtime(ENV* env) {
     // --- Looper
     auto looper = env->GetClass("android/os/Looper");
     looper->Hook(env, "getMainLooper", [](ENV*, Class*) { return std::static_pointer_cast<Object>(g_uiLooper); });
-    looper->HookInstanceFunction(env, "quit", [](ENV*, Object* o) {
-        if (auto l = as<JLooper>(o)) { std::lock_guard<std::mutex> g(l->m); l->quit = true; }
-    });
 
     // --- Handler
     auto handler = env->GetClass("android/os/Handler");
@@ -277,7 +273,6 @@ void define_runtime(ENV* env) {
     };
     handler->Hook(env, "<init>", [newHandler](ENV* env, Class*, std::shared_ptr<JLooper> l) { return newHandler(env, l, nullptr); });
     handler->Hook(env, "<init>", [newHandler](ENV* env, Class*, std::shared_ptr<JLooper> l, std::shared_ptr<Object> cb) { return newHandler(env, l, cb); });
-    handler->HookInstanceFunction(env, "getLooper", [](ENV*, Object* o) { auto h = as<JHandler>(o); return std::static_pointer_cast<Object>(h ? h->looper : nullptr); });
     handler->HookInstanceFunction(env, "post", [](ENV*, Object* o, std::shared_ptr<Object> r) -> jboolean {
         auto h = as<JHandler>(o);
         if (!h || !h->looper) return false;
@@ -296,7 +291,6 @@ void define_runtime(ENV* env) {
     msg->HookInstanceFunction(env, "sendToTarget", [](ENV*, Object* o) {
         if (auto m = as<JMessage>(o)) send(std::dynamic_pointer_cast<JMessage>(o->shared_from_this()));
     });
-    msg->HookInstanceFunction(env, "getTarget", [](ENV*, Object* o) { auto m = as<JMessage>(o); return std::static_pointer_cast<Object>(m ? m->target : nullptr); });
     msg->HookInstanceGetterFunction(env, "what", [](Object* o) -> jint { auto m = as<JMessage>(o); return m ? m->what : 0; });
 
     // --- HandlerThread / Thread
@@ -317,7 +311,6 @@ void define_runtime(ENV* env) {
         if (auto ht = as<JHandlerThread>(o))
             if (!ht->looper) ht->looper = start_looper_thread(env, ht->name);
     });
-    thread->HookInstanceFunction(env, "join", [](ENV*, Object*) {});
 
     // --- Choreographer (Java). Unity derives Time.deltaTime from doFrame's timestamp,
     // so callbacks are driven by game_thread()'s frame grid (choreographer_tick). A
