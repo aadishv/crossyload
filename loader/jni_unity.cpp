@@ -26,7 +26,7 @@ template <class T> static jobject to_ref(JNIEnv* env, const std::shared_ptr<T>& 
     return env->NewGlobalRef((jobject)ref);
 }
 
-static void* native_of(ENV* env, const char* cls, const char* name) {
+void* native_of(ENV* env, const char* cls, const char* name) {
     auto c = env->GetClass(cls);
     std::lock_guard<std::mutex> g(c->mtx);
     auto it = c->natives.find(name);

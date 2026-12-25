@@ -52,5 +52,6 @@ struct JLooper : Object {
     void run_pending(); // non-blocking drain (for loopers on externally-driven threads)
 };
 
+void* native_of(ENV* env, const char* cls, const char* name); // jni_unity.cpp: a method registered with RegisterNatives
 void define_runtime(ENV* env);   // jni_runtime.cpp
 void define_android(ENV* env);   // jni_android.cpp

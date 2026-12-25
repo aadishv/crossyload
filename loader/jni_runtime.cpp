@@ -105,23 +105,13 @@ static void java_invoke(ENV* env, const std::shared_ptr<Object>& obj, const char
     for (size_t i = 0; i < args.size(); i++) (*arr)[(jint)i] = args[i];
 
     if (p->kind == JProxy::Bridge) {
-        static auto fn = (jobject (*)(JNIEnv*, jclass, jlong, jclass, jobject, jobjectArray))nullptr;
-        if (!fn) {
-            auto c = env->GetClass("bitter/jnibridge/JNIBridge");
-            std::lock_guard<std::mutex> g(c->mtx);
-            fn = (decltype(fn))c->natives["invoke"];
-        }
+        static auto fn = (jobject (*)(JNIEnv*, jclass, jlong, jclass, jobject, jobjectArray))native_of(env, "bitter/jnibridge/JNIBridge", "invoke");
         jclass ic = jenv->FindClass(iface);
         jmethodID mid = jenv->GetMethodID(ic, name, sig);
         jobject mobj = jenv->ToReflectedMethod(ic, mid, false);
         fn(jenv, jenv->FindClass("bitter/jnibridge/JNIBridge"), p->ptr, ic, mobj, (jobjectArray)local(env, arr));
     } else {
-        static auto fn = (jobject (*)(JNIEnv*, jclass, jlong, jstring, jobjectArray))nullptr;
-        if (!fn) {
-            auto c = env->GetClass("com/unity3d/player/ReflectionHelper");
-            std::lock_guard<std::mutex> g(c->mtx);
-            fn = (decltype(fn))c->natives["nativeProxyInvoke"];
-        }
+        static auto fn = (jobject (*)(JNIEnv*, jclass, jlong, jstring, jobjectArray))native_of(env, "com/unity3d/player/ReflectionHelper", "nativeProxyInvoke");
         fn(jenv, jenv->FindClass("com/unity3d/player/ReflectionHelper"), p->ptr, jenv->NewStringUTF(name), (jobjectArray)local(env, arr));
     }
     if (jenv->ExceptionCheck()) {
