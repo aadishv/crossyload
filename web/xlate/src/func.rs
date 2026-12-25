@@ -38,9 +38,9 @@ pub struct Stats { pub unimpl: u32, pub irreducible: u32, pub tables: u32, pub b
 enum Term { Goto(usize), Cond(u32, u64, usize, usize), Ret, TailB(u64), TailBr(u32), Switch(u32, Vec<usize>, u64, u64), Trap, Fall, NoRet /* call that never returns */ }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind { Code, EntryStub, PadStub, Root, Tail /* conditional tail call */ }
-/// what is known about the frame at a program point: sp / x29 relative to the entry sp, frame slots of x19..x28
+/// what is known about the frame at a program point: sp / x29 relative to the entry sp, frame slots of x19..x29
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Fr { sp: i32, fp: i32, slot: [i32; 10] }
+struct Fr { sp: i32, fp: i32, slot: [i32; 11] }
 const UNK: i32 = i32::MIN; const NONE: i32 = i32::MIN + 1;
 struct Blk { s: u64, e: u64, kind: Kind, term: Term, succ: Vec<usize>, pred: Vec<usize>, a0: usize, a1: usize, i0: usize, i1: usize }
 #[derive(Clone, Copy)]
@@ -58,7 +58,7 @@ pub const POP_LOCKS: u32 = 0x19000; // guest address of 64 locks, 64 bytes apart
 
 impl<'a, P: Prog> Fc<'a, P> {
     pub fn new(p: &'a P, helper_base: u32) -> Self {
-        Fc { p, b: B::new(helper_base), blks: vec![], ins: vec![], callees: vec![], rall: false, svcs: vec![], st: Stats::default(), badpc: vec![], capture: Default::default(), caplocal: Default::default(), missing: vec![], saves: Default::default(), fr: Fr { sp: 0, fp: UNK, slot: [NONE; 10] }, bfr: vec![], esp: 0, noslot: 0, cs: 0, curcall: 0, lastsite: -1, cold: vec![], hints: vec![], ninl: 0 }
+        Fc { p, b: B::new(helper_base), blks: vec![], ins: vec![], callees: vec![], rall: false, svcs: vec![], st: Stats::default(), badpc: vec![], capture: Default::default(), caplocal: Default::default(), missing: vec![], saves: Default::default(), fr: Fr { sp: 0, fp: UNK, slot: [NONE; 11] }, bfr: vec![], esp: 0, noslot: 0, cs: 0, curcall: 0, lastsite: -1, cold: vec![], hints: vec![], ninl: 0 }
     }
 
     // ---------------------------------------------------------------- jump tables
@@ -254,8 +254,9 @@ impl<'a, P: Prog> Fc<'a, P> {
         if gc { self.spills() }
     }
     fn spills(&mut self) {
-        for i in 0..10 {
+        for i in 0..11 {
             let s = self.fr.slot[i];
+            if i == 10 && self.fr.fp != UNK { continue } // x29 is the frame pointer here
             if s == NONE { continue }
             if s == UNK { if !self.b.emit { self.noslot += 1 } continue }
             if self.fr.sp != UNK { self.b.spill(19 + i as u8, 0, s - self.fr.sp) } else { let e = self.esp; self.b.spill(19 + i as u8, e, s) }
@@ -314,8 +315,8 @@ impl<'a, P: Prog> Fc<'a, P> {
                             if let Some((a, b, v)) = regs {
                                 let ok = |r: u32| { let k = if v { r + 32 } else { r }; r != 31 && track >> k & 1 != 0 && st >> k & 1 != 0 };
                                 let mut m = 0u8; let mut sl = vec![];
-                                if ok(a) { m |= 1; if !v && a < 29 { sl.push((a as u8, 0)) } }
-                                if let Some(b) = b { if ok(b) { m |= 2; if !v && b < 29 { sl.push((b as u8, 8)) } } }
+                                if ok(a) { m |= 1; if !v && a < 30 { sl.push((a as u8, 0)) } }
+                                if let Some(b) = b { if ok(b) { m |= 2; if !v && b < 30 { sl.push((b as u8, 8)) } } }
                                 if m != 0 { out.push((pc, m, sl)) }
                             }
                         }
@@ -333,11 +334,11 @@ impl<'a, P: Prog> Fc<'a, P> {
     /// forward dataflow of the frame state; resolves slot offsets of `saves` to entry-sp-relative ones
     fn frames(&mut self) {
         let nb = self.blks.len();
-        let start = Fr { sp: 0, fp: UNK, slot: [NONE; 10] };
+        let start = Fr { sp: 0, fp: UNK, slot: [NONE; 11] };
         // slot offsets first need the sp at the save
         for round in 0..2 {
             let mut inn: Vec<Option<Fr>> = vec![None; nb]; inn[0] = Some(start); let mut work = vec![0usize];
-            let mut all = [NONE; 10]; for (_, v) in self.saves.values() { for (r, o) in v { let x = &mut all[*r as usize - 19]; *x = if *x == NONE || *x == *o { *o } else { UNK } } }
+            let mut all = [NONE; 11]; for (_, v) in self.saves.values() { for (r, o) in v { let x = &mut all[*r as usize - 19]; *x = if *x == NONE || *x == *o { *o } else { UNK } } }
             while let Some(id) = work.pop() {
                 self.fr = inn[id].unwrap();
                 let (s, e, kind) = (self.blks[id].s, self.blks[id].e, self.blks[id].kind);
@@ -539,7 +540,7 @@ impl<'a, P: Prog> Fc<'a, P> {
         self.build(f);
         if f.poll { self.rall = true }
         self.saves.clear(); self.noslot = 0;
-        self.bfr = vec![Fr { sp: UNK, fp: UNK, slot: [NONE; 10] }; self.blks.len()];
+        self.bfr = vec![Fr { sp: UNK, fp: UNK, slot: [NONE; 11] }; self.blks.len()];
         self.scan(f);
         if f.special != Special::Test {
             let any = self.find_saves(f);
