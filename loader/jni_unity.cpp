@@ -392,5 +392,5 @@ static void handle_resize(JNIEnv* jenv) {
     static auto changed = (void (*)(JNIEnv*, jobject))native_of(env, PA, "nativeSendSurfaceChangedEvent");
     LOGI("surface resized to %dx%d", g_window.widthPx.load(), g_window.heightPx.load());
     recreate(jenv, r_player, 0, r_surface);
-    if (changed) changed(jenv, r_player);
+    changed(jenv, r_player);
 }
