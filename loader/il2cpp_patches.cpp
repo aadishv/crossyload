@@ -232,7 +232,7 @@ bool remote_config_get(const std::string& key, std::string& out);
 
 static Il2CppObject* completed_task() {
     static const MethodInfo* m = find_method_info("mscorlib.dll", "System.Threading.Tasks", "Task", "get_CompletedTask", 0);
-    return m ? invoke(m, nullptr, nullptr) : nullptr;
+    return invoke(m, nullptr, nullptr);
 }
 
 static Il2CppObject* hk_rc_InitialiseAsync(char* self, const void*) {
@@ -247,17 +247,16 @@ static Il2CppObject* hk_rc_InitialiseAsync(char* self, const void*) {
     Il2CppObject* list = *(Il2CppObject**)(self + 0x50); // m_Addresses
     const MethodInfo* add = list ? il2cpp_class_get_method_from_name(il2cpp_object_get_class(list), "Add", 1) : nullptr;
     int env = 0;
-    if (getEnv) if (auto boxed = invoke(getEnv, nullptr, nullptr)) env = *(int*)((char*)boxed + 0x10);
+    if (auto boxed = invoke(getEnv, nullptr, nullptr)) env = *(int*)((char*)boxed + 0x10);
     int added = 0;
     for (auto& e : entries) {
         Il2CppString* key = il2cpp_string_new(e.first.c_str());
         void* a1[] = {key, &env};
-        auto ok = isForEnv ? invoke(isForEnv, nullptr, a1) : nullptr;
-        if (!isForEnv) continue;
+        auto ok = invoke(isForEnv, nullptr, a1);
         if (!ok || !*(bool*)((char*)ok + 0x10)) continue;
         Il2CppString* addr = nullptr;
         void* a2[] = {key, &addr};
-        auto parsed = parseAddr ? invoke(parseAddr, nullptr, a2) : nullptr;
+        auto parsed = invoke(parseAddr, nullptr, a2);
         if (!parsed || !*(bool*)((char*)parsed + 0x10) || !addr) continue;
         if (add) { void* a3[] = {addr}; invoke(add, list, a3); added++; }
     }
@@ -267,10 +266,10 @@ static Il2CppObject* hk_rc_InitialiseAsync(char* self, const void*) {
     *(Il2CppObject**)(self + 0x38) = (Il2CppObject*)self; // m_Firebase: any non-null receiver for GetValue
     LOGI("remote config provider: %d addresses for env %d (%zu entries)", added, env, entries.size());
     void* p1[] = {self};
-    if (onInit) invoke(onInit, nullptr, p1);
+    invoke(onInit, nullptr, p1);
     int source = 2; // DataSource.Remote
     void* p2[] = {self, &source};
-    if (onData) invoke(onData, nullptr, p2);
+    invoke(onData, nullptr, p2);
     // Boot waits (up to 5 s) for every online provider to finish a remote update
     // attempt; nothing else reports that for us.
     if (onUnchanged) invoke(onUnchanged, nullptr, p2);
