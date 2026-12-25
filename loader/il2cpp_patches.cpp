@@ -134,7 +134,7 @@ void* il2cpp_find_method(const char* image, const char* ns, const char* klass, c
 // ---------------------------------------------------------------- inline hooks
 // Overwrites the first 4 instructions of `target` with an absolute jump to
 // `replacement`; returns a trampoline that runs the displaced instructions and
-// jumps back (call it to invoke the original). adrp/ldr-literal are relocated;
+// jumps back (call it to invoke the original). adrp is relocated;
 // other PC-relative instructions in the prologue make the hook fail.
 static uint32_t* g_trampPool;
 static size_t g_trampUsed;
@@ -164,11 +164,6 @@ void* hook_function(void* target, void* replacement) {
             lits[nl] = (pc & ~0xFFFull) + imm;
             litFix[nl++] = n;
             code[n++] = 0x58000000 | (w & 31); // ldr xd, =lit
-        } else if ((w & 0xFF000000) == 0x58000000) { // ldr x, literal
-            int64_t off = ((int64_t)((w >> 5) & 0x7FFFF) << 45) >> 43;
-            lits[nl] = *(uint64_t*)(pc + off);
-            litFix[nl++] = n;
-            code[n++] = 0x58000000 | (w & 31);
         } else if ((w & 0x1F000000) == 0x10000000 || (w & 0x7C000000) == 0x14000000 || (w & 0xFF000010) == 0x54000000 ||
                    (w & 0x7E000000) == 0x34000000 || (w & 0x7E000000) == 0x36000000 || (w & 0x3B000000) == 0x18000000) {
             LOGW("hook_function: unsupported pc-relative instruction %08x at %p", w, (void*)pc);
