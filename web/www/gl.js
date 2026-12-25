@@ -31,7 +31,7 @@ const EXTMAP = {
     WEBGL_compressed_texture_astc: ['GL_KHR_texture_compression_astc_ldr'], EXT_color_buffer_float: ['GL_EXT_color_buffer_float'], EXT_color_buffer_half_float: ['GL_EXT_color_buffer_half_float'],
     OES_texture_float_linear: ['GL_OES_texture_float_linear'], EXT_texture_filter_anisotropic: ['GL_EXT_texture_filter_anisotropic'], WEBGL_compressed_texture_s3tc: ['GL_EXT_texture_compression_s3tc'],
     WEBGL_compressed_texture_s3tc_srgb: ['GL_EXT_texture_compression_s3tc_srgb'], EXT_texture_compression_bptc: ['GL_EXT_texture_compression_bptc'], EXT_texture_compression_rgtc: ['GL_EXT_texture_compression_rgtc'],
-    WEBGL_compressed_texture_etc: [], EXT_float_blend: ['GL_EXT_float_blend'], EXT_clip_control: [], OES_draw_buffers_indexed: [], KHR_parallel_shader_compile: [],
+    WEBGL_compressed_texture_etc: [], EXT_float_blend: ['GL_EXT_float_blend'], KHR_parallel_shader_compile: [],
 };
 const have = {};
 // --- reply writer
