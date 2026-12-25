@@ -81,7 +81,7 @@ void jni_attach_game_looper() {
     t_looper->alooper = looper_prepare_current();
 }
 void jni_pump_game_looper() {
-    if (t_looper) t_looper->run_pending();
+    t_looper->run_pending();
 }
 
 // ------------------------------------------------------------------ proxies
@@ -234,16 +234,14 @@ void define_runtime(ENV* env) {
     auto handler = env->GetClass("android/os/Handler");
     auto newHandler = [](ENV* env, std::shared_ptr<JLooper> l, std::shared_ptr<Object> cb) {
         auto h = mk<JHandler>(env, "android/os/Handler");
-        h->looper = l ? l : (t_looper ? t_looper : g_uiLooper);
+        h->looper = l;
         h->callback = cb;
         return h;
     };
     handler->Hook(env, "<init>", [newHandler](ENV* env, Class*, std::shared_ptr<JLooper> l) { return newHandler(env, l, nullptr); });
     handler->Hook(env, "<init>", [newHandler](ENV* env, Class*, std::shared_ptr<JLooper> l, std::shared_ptr<Object> cb) { return newHandler(env, l, cb); });
     handler->HookInstanceFunction(env, "post", [](ENV*, Object* o, std::shared_ptr<Object> r) -> jboolean {
-        auto h = as<JHandler>(o);
-        if (!h || !h->looper) return false;
-        h->looper->post([r] { run_runnable(r); });
+        as<JHandler>(o)->looper->post([r] { run_runnable(r); });
         return true;
     });
     handler->HookInstanceFunction(env, "obtainMessage", [](ENV* env, Object* o, jint what) {
@@ -256,9 +254,9 @@ void define_runtime(ENV* env) {
     // --- Message
     auto msg = env->GetClass("android/os/Message");
     msg->HookInstanceFunction(env, "sendToTarget", [](ENV*, Object* o) {
-        if (auto m = as<JMessage>(o)) send(std::dynamic_pointer_cast<JMessage>(o->shared_from_this()));
+        send(std::dynamic_pointer_cast<JMessage>(o->shared_from_this()));
     });
-    msg->HookInstanceGetterFunction(env, "what", [](Object* o) -> jint { auto m = as<JMessage>(o); return m ? m->what : 0; });
+    msg->HookInstanceGetterFunction(env, "what", [](Object* o) -> jint { return as<JMessage>(o)->what; });
 
     // --- HandlerThread / Thread
     auto ht = env->GetClass("android/os/HandlerThread");
@@ -267,16 +265,12 @@ void define_runtime(ENV* env) {
         t->name = sstr(name);
         return t;
     });
-    ht->HookInstanceFunction(env, "getLooper", [](ENV* env, Object* o) {
-        auto t = as<JHandlerThread>(o);
-        if (t && !t->looper) t->looper = start_looper_thread(env, t->name);
-        return std::static_pointer_cast<Object>(t ? t->looper : nullptr);
-    });
+    ht->HookInstanceFunction(env, "getLooper", [](ENV*, Object* o) { return std::static_pointer_cast<Object>(as<JHandlerThread>(o)->looper); });
 
     auto thread = env->GetClass("java/lang/Thread");
     thread->HookInstanceFunction(env, "start", [](ENV* env, Object* o) {
-        if (auto ht = as<JHandlerThread>(o))
-            if (!ht->looper) ht->looper = start_looper_thread(env, ht->name);
+        auto ht = as<JHandlerThread>(o);
+        ht->looper = start_looper_thread(env, ht->name);
     });
 
     // --- Choreographer (Java). Unity derives Time.deltaTime from doFrame's timestamp,
@@ -292,8 +286,6 @@ void define_runtime(ENV* env) {
         return c;
     });
     ch->HookInstanceFunction(env, "postFrameCallback", [](ENV*, Object* o, std::shared_ptr<Object> cb) {
-        auto c = as<JChoreographer>(o);
-        if (!c || !c->looper) return;
         uint64_t id;
         {
             std::lock_guard<std::mutex> g(g_frameCbMutex);
@@ -302,7 +294,7 @@ void define_runtime(ENV* env) {
         }
         // Fallback for when no frames are being produced (startup, or Unity itself
         // blocking on a tick): deliver from the looper instead.
-        c->looper->post([id] {
+        as<JChoreographer>(o)->looper->post([id] {
             fire_frame_callbacks(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), id);
         }, 50);
     });

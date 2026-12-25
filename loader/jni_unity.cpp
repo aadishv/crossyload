@@ -268,7 +268,7 @@ void define_input(ENV* env) {
         d->id = id;
         return d;
     });
-    auto D = [](Object* o) { auto d = dynamic_cast<JInputDevice*>(o); return d ? d->id : 0; };
+    auto D = [](Object* o) { return as<JInputDevice>(o)->id; };
     idev->HookInstanceFunction(env, "getId", [D](ENV*, Object* o) -> jint { return D(o); });
     idev->HookInstanceFunction(env, "getSources", [D](ENV*, Object* o) -> jint { return D(o) == 1 ? 0x1002 : 0x101; });
     idev->HookInstanceFunction(env, "getName", [D](ENV*, Object* o) { return jstr(D(o) == 1 ? "touchscreen" : "keyboard"); });
