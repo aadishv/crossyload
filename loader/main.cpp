@@ -134,7 +134,9 @@ static void game_thread() {
     t_isGameThread = true;
     pthread_setname_np("UnityMain");
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-    int fps = getenv("CR_FPS") ? atoi(getenv("CR_FPS")) : (int)(g_window.refreshHz + 0.5f);
+    const char* fixedFps = getenv("CR_FPS");
+    auto wantedFps = [&] { return fixedFps ? atoi(fixedFps) : (int)(g_window.refreshHz + 0.5f); };
+    int fps = wantedFps();
     il2cpp_set_target_fps(fps);
     LOGI("frame pacing: %d fps", fps);
     jni_start_unity();
@@ -146,6 +148,12 @@ static void game_thread() {
     auto next = clock::now();
     auto lastStart = next - period;
     for (;;) {
+        if (int f = wantedFps(); f != fps) { // the window moved to another display
+            fps = f;
+            period = std::chrono::nanoseconds(1000000000LL / std::max(fps, 1));
+            il2cpp_set_target_fps(fps);
+            LOGI("frame pacing: %d fps", fps);
+        }
         // Sleep on a condition variable until shortly before the next frame, or
         // wake immediately when fresh key/touch input arrives (after minGap).
         auto earliest = lastStart + minGap;

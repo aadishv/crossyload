@@ -2,8 +2,8 @@
 # Build and assemble dist/Crossyload.app (self-contained except for your APKs inside it).
 set -e
 cd "$(dirname "$0")/.."
-tools/fetch_deps.sh
-[ -f game/lib/arm64-v8a/libunity.so ] || tools/prepare_game.sh
+tools/fetch_deps.sh # skips what is there; web/build.sh fetches only some of them
+stat -f '%N %z %m' crossyroad/*.apk | cmp -s - game/.prepared || tools/prepare_game.sh # other APKs, or it did not finish last time
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DJNIVM_ENABLE_TRACE=OFF >/dev/null
 ninja -C build >/dev/null
 

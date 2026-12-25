@@ -5,10 +5,10 @@ cd "$(dirname "$0")/.."
 mkdir -p deps
 clone() { # name url commit [submodules]
     [ -d "deps/$1/.git" ] && return
-    git clone -q "$2" "deps/$1"
-    git -C "deps/$1" checkout -q "$3"
-    [ -n "$4" ] && git -C "deps/$1" submodule update --init --depth 1 -q
-    true
+    rm -rf deps/clone.tmp; git clone -q "$2" deps/clone.tmp
+    git -C deps/clone.tmp checkout -q "$3"
+    [ -z "$4" ] || git -C deps/clone.tmp submodule update --init --depth 1 -q
+    mv deps/clone.tmp "deps/$1" # only complete ones count as there
 }
 clone mcpelauncher-linker https://github.com/minecraft-linux/mcpelauncher-linker 1ac3ea6c1cf4f73a84d73f0bff510fba94a7d0f2 sub
 clone libc-shim https://github.com/minecraft-linux/libc-shim 72cb73d04def8b030ca5ca11f7916a6bc14a7286

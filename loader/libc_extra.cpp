@@ -195,17 +195,15 @@ static int sem_wait_until(bsem* s, int64_t deadlineNs /* CLOCK_REALTIME, <0 = fo
         uint32_t c = s->count.load();
         while (c > 0)
             if (s->count.compare_exchange_weak(c, c - 1)) return 0;
-        int r;
         if (deadlineNs < 0) {
-            r = os_sync_wait_on_address(&s->count, 0, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
+            os_sync_wait_on_address(&s->count, 0, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
         } else {
             timespec now;
             clock_gettime(CLOCK_REALTIME, &now);
             int64_t left = deadlineNs - ((int64_t)now.tv_sec * 1000000000 + now.tv_nsec);
             if (left <= 0) { set_berrno(ETIMEDOUT); return -1; }
-            r = os_sync_wait_on_address_with_timeout(&s->count, 0, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)left);
+            os_sync_wait_on_address_with_timeout(&s->count, 0, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)left);
         }
-        if (r < 0 && errno == EINTR) { set_berrno(EINTR); return -1; }
     }
 }
 static int b_sem_wait(bsem* s) { return sem_wait_until(s, -1); }
