@@ -131,9 +131,8 @@ void looper_pump() {
 
 // ---------------------------------------------------------------- ANativeWindow
 
-struct ANativeWindow { int magic = 0x57494e44; };
+struct ANativeWindow {};
 static ANativeWindow g_nativeWindow;
-ANativeWindow* android_native_window() { return &g_nativeWindow; }
 
 static ANativeWindow* ANativeWindow_fromSurface(void* env, void* surface) {
     (void)env;
