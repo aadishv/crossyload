@@ -1,7 +1,6 @@
 #pragma once
 #include "common.h"
 #include <jnivm.h>
-#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -44,19 +43,16 @@ inline std::shared_ptr<Object> box_value(ENV* env, char t, jvalue v) {
 
 // A Java thread with a message queue (Looper equivalent).
 struct JLooper : Object {
-    std::string name;
     std::mutex m;
-    std::condition_variable cv;
-    struct Item { int64_t due; uint64_t seq; std::function<void()> fn; int what; Object* handler; };
+    struct Item { int64_t due; std::function<void()> fn; int what; Object* handler; };
     std::deque<Item> q;
-    uint64_t seq = 0;
     std::thread::id tid;
     bool quit = false;
     void* alooper = nullptr; // native ALooper of the thread, woken on post()
     void post(std::function<void()> fn, int64_t delayMs = 0, int what = -1, Object* handler = nullptr);
     void remove(int what, Object* handler);
     void run(); // loop on the current thread
-    bool run_pending(); // non-blocking drain (for loopers on externally-driven threads)
+    void run_pending(); // non-blocking drain (for loopers on externally-driven threads)
 };
 std::shared_ptr<JLooper> start_looper_thread(ENV* env, const std::string& name);
 

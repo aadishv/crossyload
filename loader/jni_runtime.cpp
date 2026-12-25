@@ -23,10 +23,9 @@ static std::shared_ptr<JLooper> g_uiLooper;
 
 void JLooper::post(std::function<void()> fn, int64_t delayMs, int what, Object* handler) {
     std::lock_guard<std::mutex> g(m);
-    Item it{now_ms() + delayMs, seq++, std::move(fn), what, handler};
-    auto pos = std::upper_bound(q.begin(), q.end(), it, [](const Item& a, const Item& b) { return a.due < b.due || (a.due == b.due && a.seq < b.seq); });
+    Item it{now_ms() + delayMs, std::move(fn), what, handler};
+    auto pos = std::upper_bound(q.begin(), q.end(), it, [](const Item& a, const Item& b) { return a.due < b.due; });
     q.insert(pos, std::move(it));
-    cv.notify_all();
     looper_wake(alooper);
 }
 
@@ -55,8 +54,7 @@ void JLooper::run() {
     }
 }
 
-bool JLooper::run_pending() {
-    bool any = false;
+void JLooper::run_pending() {
     for (int i = 0; i < 64; i++) {
         std::function<void()> fn;
         {
@@ -66,14 +64,11 @@ bool JLooper::run_pending() {
             q.pop_front();
         }
         fn();
-        any = true;
     }
-    return any;
 }
 
 std::shared_ptr<JLooper> start_looper_thread(ENV* env, const std::string& name) {
     auto l = mk<JLooper>(env, "android/os/Looper");
-    l->name = name;
     // A promise, not a mutex/condvar on this stack: the thread could still be inside
     // notify_all() after we've returned, scribbling over whatever reused the memory
     // (crashed ~0.5% of launches).
@@ -94,7 +89,6 @@ std::shared_ptr<JLooper> start_looper_thread(ENV* env, const std::string& name) 
 void jni_attach_game_looper() {
     auto env = ENV::FromJNIEnv(jni_env());
     t_looper = mk<JLooper>(env, "android/os/Looper");
-    t_looper->name = "UnityMain";
     t_looper->tid = std::this_thread::get_id();
     t_looper->alooper = looper_prepare_current();
 }
@@ -324,10 +318,10 @@ void define_runtime(ENV* env) {
     });
     looper->Hook(env, "loop", [](ENV*, Class*) { if (t_looper) t_looper->run(); });
     looper->HookInstanceFunction(env, "quit", [](ENV*, Object* o) {
-        if (auto l = as<JLooper>(o)) { std::lock_guard<std::mutex> g(l->m); l->quit = true; l->cv.notify_all(); }
+        if (auto l = as<JLooper>(o)) { std::lock_guard<std::mutex> g(l->m); l->quit = true; }
     });
     looper->HookInstanceFunction(env, "quitSafely", [](ENV*, Object* o) {
-        if (auto l = as<JLooper>(o)) { std::lock_guard<std::mutex> g(l->m); l->quit = true; l->cv.notify_all(); }
+        if (auto l = as<JLooper>(o)) { std::lock_guard<std::mutex> g(l->m); l->quit = true; }
     });
     looper->HookInstanceFunction(env, "getThread", [](ENV* env, Object*) { return mk<JThread>(env, "java/lang/Thread"); });
     looper->HookInstanceFunction(env, "isCurrentThread", [](ENV*, Object* o) -> jboolean { auto l = as<JLooper>(o); return l && l->tid == std::this_thread::get_id(); });
@@ -434,12 +428,12 @@ void define_runtime(ENV* env) {
     });
     ht->HookInstanceFunction(env, "quit", [](ENV*, Object* o) -> jboolean {
         auto t = as<JHandlerThread>(o);
-        if (t && t->looper) { std::lock_guard<std::mutex> g(t->looper->m); t->looper->quit = true; t->looper->cv.notify_all(); }
+        if (t && t->looper) { std::lock_guard<std::mutex> g(t->looper->m); t->looper->quit = true; }
         return true;
     });
     ht->HookInstanceFunction(env, "quitSafely", [](ENV*, Object* o) -> jboolean {
         auto t = as<JHandlerThread>(o);
-        if (t && t->looper) { std::lock_guard<std::mutex> g(t->looper->m); t->looper->quit = true; t->looper->cv.notify_all(); }
+        if (t && t->looper) { std::lock_guard<std::mutex> g(t->looper->m); t->looper->quit = true; }
         return true;
     });
 
