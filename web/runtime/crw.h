@@ -8,7 +8,7 @@ extern "C" {
 
 // Written by the page before start; lives at a fixed guest address.
 struct CrwFile { uint32_t name, nameLen, data, size; };
-struct CrwInput { int32_t type, a; float x, y; };
+struct CrwInput { int32_t type, a; float x, y; }; // type: touch 0 down, 1 up, 2 move, 5 cancel; key 3 down, 4 up (a = key)
 struct CrwBoot {
     uint32_t heapStart, heapEnd;      // free guest memory
     uint32_t files, nfiles;           // CrwFile[]

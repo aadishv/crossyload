@@ -124,7 +124,8 @@ async function boot() {
     cv.addEventListener('contextmenu', e => e.preventDefault());
     cv.addEventListener('pointerdown', e => { if (e.button || down !== null) return; down = e.pointerId; cv.setPointerCapture(e.pointerId); cv.focus(); pt(0, e); audio(); });
     cv.addEventListener('pointermove', e => { if (e.pointerId === down) pt(2, e); });
-    const up = e => { if (e.pointerId === down) { down = null; pt(1, e); } }; cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    const up = e => { if (e.pointerId === down) { down = null; pt(1, e); } }; cv.addEventListener('pointerup', up);
+    cv.addEventListener('pointercancel', e => { if (e.pointerId === down) { down = null; pt(5, e); } });
     const KEY = { ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22, KeyW: 51, KeyA: 29, KeyS: 47, KeyD: 32, Space: 62, Enter: 66, Escape: 4 };
     addEventListener('keydown', e => { const k = KEY[e.code]; if (!k || e.metaKey || e.ctrlKey) return; e.preventDefault(); if (!e.repeat) push(3, k, 0, 0); audio(); });
     addEventListener('keyup', e => { const k = KEY[e.code]; if (k) push(4, k, 0, 0); });

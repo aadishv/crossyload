@@ -70,14 +70,18 @@ static void load_native_image(const char* path) { // debugging on Linux: map the
     close(fd);
 }
 
+static void post_input(int type, int key, float x, float y) {
+    if (type == 5) jni_post_touch(3, 0, x, y); // ACTION_CANCEL
+    else if (type < 3) jni_post_touch(type, 0, x, y);
+    else jni_post_key(type - 3, key);
+}
 static void pump_input() {
     CrwBoot* b = CRW_BOOT;
     uint32_t h = __atomic_load_n(&b->inHead, __ATOMIC_ACQUIRE); if (h - b->inTail > 256) b->inTail = h - 256; // the page overwrote the oldest
     while (b->inTail != __atomic_load_n(&b->inHead, __ATOMIC_ACQUIRE)) {
         CrwInput e = b->in[b->inTail & 255];
         __atomic_store_n(&b->inTail, b->inTail + 1, __ATOMIC_RELEASE);
-        if (e.type < 3) jni_post_touch(e.type, 0, e.x, e.y);
-        else jni_post_key(e.type - 3, e.a);
+        post_input(e.type, e.a, e.x, e.y);
     }
     float S = b->scale; int W = b->width, H = b->height;
     // Unity caches Screen.dpi (swipe distance) until a resize, so a new scale alone sends one too
@@ -92,7 +96,7 @@ static int64_t cpu_ns() { // time this thread was busy
 // CR_INPUT="frame:type:x:y;..." scripted input (same types as CrwInput)
 static void scripted_input(int frame) {
     static const char* s = getenv("CR_INPUT"); if (!s) return;
-    for (const char* p = s; p && *p; p = strchr(p, ';') ? strchr(p, ';') + 1 : nullptr) { int f, t; float x, y; if (sscanf(p, "%d:%d:%f:%f", &f, &t, &x, &y) == 4 && f == frame) { if (t < 3) jni_post_touch(t, 0, x, y); else jni_post_key(t - 3, (int)x); } }
+    for (const char* p = s; p && *p; p = strchr(p, ';') ? strchr(p, ';') + 1 : nullptr) { int f, t; float x, y; if (sscanf(p, "%d:%d:%f:%f", &f, &t, &x, &y) == 4 && f == frame) post_input(t, (int)x, x, y); }
 }
 
 int main(int argc, char** argv) {
