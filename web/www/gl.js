@@ -255,7 +255,6 @@ self.onmessage = e => {
         canvas.addEventListener('webglcontextlost', () => post('lost'));
         for (const x of Object.keys(EXTMAP)) have[x] = !!gl.getExtension(x);
         softEtc = d.softEtc || !have.WEBGL_compressed_texture_etc; if (softEtc) post('log', '[gl] decoding ETC2 textures in software');
-        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
         warmQueue = d.shaders || [];
         loop().catch(e => post('fatal', 'GL worker: ' + e.stack));
     } else if (d.t === 'shot') shot = { fbo: d.fbo };
