@@ -30,6 +30,7 @@ pub enum Pop { No, Node, All }
 pub const H_UMULH: u32 = 0;
 pub const H_SMULH: u32 = 1;
 pub const H_RBIT64: u32 = 2;
+pub const H_FMA: u32 = 3;
 
 pub struct B {
     pub emit: bool,

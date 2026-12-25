@@ -54,6 +54,7 @@ with open(out,'w') as fo, open(out+'.names','w') as fn:
             if FLAGUSE.match(mm): ws=[random.choice([0xeb02003f,0x6b02003f,0xea02003f,0x1e622020,0x1e222020,0xab02003f,0x2b02003f])]+ws
             if FLAGSET.match(mm): ws=ws+csets(range(4,18))
             emit(ws,mm+' '+ar); n+=1
+            if re.match('fn?m(add|sub)$',mm) and not w>>22&1: emit([w|1<<22],mm+' double '+ar); n+=1 # rare in the libraries, but pow needs them
     for r in runs:
         ws=[w for w,_ in r]
         if FLAGUSE.match(r[0][1]) or any(FLAGUSE.match(m) for _,m in r): ws=[0xeb02003f]+ws

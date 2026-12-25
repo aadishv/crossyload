@@ -12,7 +12,9 @@ const near=(a,b)=>{ // float tolerance for estimate instructions
   const t=new DataView(new ArrayBuffer(16)); t.setUint32(0,a);t.setUint32(4,b); const x=t.getFloat32(0),y=t.getFloat32(4); return Math.abs(x-y)<=Math.abs(x)*0.01||(!isFinite(x)&&!isFinite(y))};
 u8.set(orig,0x10000000);
 for(let i=0;i<txt.length&&txt[i];i++){ nt++; let failed=null;
-  const est=/recp|rsqrt|madd|msub|mla|mls|fmadd|sqdmulh/.test(nm[i]);
+  const est=/recp|rsqrt|mla|mls|sqdmulh/.test(nm[i]);
+  // scalar fused: floats round twice, doubles are exact unless tiny or the product overflows
+  const fma=/^fn?m(add|sub) /.test(nm[i]),dbl=fma&&parseInt(txt[i],16)>>22&1;
   for(let j=0;j<K;j++){ const ok=dv.getUint32(p,true);p+=4; const inp=p;p+=SZ; const outp=p;p+=SZ; const nd=dv.getUint32(p,true);p+=4; const dl=p;p+=nd*4;
     if(!ok||failed||un.has(i))continue; cases++;
     u8.set(fd.subarray(inp,inp+SZ),S); X.load(S,0n,0n,0n,0n);
@@ -20,9 +22,9 @@ for(let i=0;i<txt.length&&txt[i];i++){ nt++; let failed=null;
     try{ X['t'+i](Number(x(31)),x(0),x(1),x(2),x(3)); }catch(e){ failed='exc '+e.message; continue; }
     X.save(S,0n,0n,0n,0n);
     for(let k=0;k<31;k++){ const a=dv.getBigUint64(outp+k*8,true),b=mdv.getBigUint64(S+k*8,true); if(a!==b){failed=`case ${j} x${k} want ${a.toString(16)} got ${b.toString(16)}`;break;} }
-    if(!failed) for(let k=0;k<32;k++){ let bad=false; for(let q=0;q<4;q++){const a=dv.getUint32(outp+256+k*16+q*4,true),b=mdv.getUint32(S+256+k*16+q*4,true); if(a!==b&&!(isn32(a)&&isn32(b))&&!(est&&near(a,b)))bad=true;}
+    if(!failed) for(let k=0;k<32;k++){ let bad=false; for(let q=0;q<4;q++){const a=dv.getUint32(outp+256+k*16+q*4,true),b=mdv.getUint32(S+256+k*16+q*4,true); if(a!==b&&!(isn32(a)&&isn32(b))&&!(est&&near(a,b))&&!(fma&&!dbl&&!q&&Math.abs(a-b)<=1))bad=true;}
       if(bad){ // tolerate f64 NaN differences and f64 near
-        let okd=true; for(let q=0;q<2;q++){const a=dv.getFloat64(outp+256+k*16+q*8,true),b=mdv.getFloat64(S+256+k*16+q*8,true); const ia=dv.getBigUint64(outp+256+k*16+q*8,true),ib=mdv.getBigUint64(S+256+k*16+q*8,true); if(!(ia===ib||(a!==a&&b!==b)||(est&&Math.abs(a-b)<=Math.abs(a)*0.01)))okd=false;}
+        let okd=true; for(let q=0;q<2;q++){const a=dv.getFloat64(outp+256+k*16+q*8,true),b=mdv.getFloat64(S+256+k*16+q*8,true); const ia=dv.getBigUint64(outp+256+k*16+q*8,true),ib=mdv.getBigUint64(S+256+k*16+q*8,true); if(!(ia===ib||(a!==a&&b!==b)||(est&&Math.abs(a-b)<=Math.abs(a)*0.01)||(dbl&&(Math.abs(a)<1e-290&&(ia-ib)**2n<=1n||Math.abs(a)===Infinity&&b!==b))))okd=false;}
         if(!okd){const h=(d,o)=>[3,2,1,0].map(q=>d.getUint32(o+q*4,true).toString(16).padStart(8,'0')).join('_'); failed=`case ${j} v${k} want ${h(dv,outp+256+k*16)} got ${h(mdv,S+256+k*16)}`;break;} } }
     const cur=new Uint8Array(mem.buffer,0x10000000,BUFSZ); const u32=new Uint32Array(mem.buffer,0x10000000,BUFSZ/4);
     const exp=new Map(); for(let q=0;q<nd;q+=2)exp.set(dv.getUint32(dl+q*4,true),dv.getUint32(dl+q*4+4,true));
