@@ -15,6 +15,13 @@
 #include <sstream>
 #include <thread>
 
+std::string load_file(const std::string& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
 namespace {
 
 // Read from game/firebase.conf (extracted from the APK's resources by tools/prepare_game.sh)
@@ -183,13 +190,6 @@ bool parse_entries(const std::string& body, std::map<std::string, std::string>& 
         break;
     }
     return !out.empty();
-}
-
-std::string load_file(const std::string& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
 }
 
 std::string installation_id() {

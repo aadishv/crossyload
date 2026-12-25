@@ -49,6 +49,9 @@ void egl_gles_register(const std::string& angleDir);
 // audio.cpp
 void audio_register();
 
+// remote_config.cpp
+std::string load_file(const std::string& p); // "" if missing
+
 // jni_unity.cpp
 struct _JavaVM;
 struct _JNIEnv;

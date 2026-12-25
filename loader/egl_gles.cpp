@@ -259,16 +259,6 @@ static void start_shader_prewarm() {
 // whole cache itself if "version" doesn't match this ANGLE/GPU.
 void shader_cache_seed() {
     std::string seed = paths::root + "/shadercache", dst = paths::extDir + "/cache/UnityShaderCache", marker = dst + ".seed";
-    auto slurp = [](const std::string& p) {
-        std::string s;
-        if (FILE* f = fopen(p.c_str(), "rb")) {
-            char buf[65536];
-            size_t n;
-            while ((n = fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n);
-            fclose(f);
-        }
-        return s;
-    };
     auto spit = [](const std::string& p, const std::string& s) {
         std::string tmp = p + ".tmp";
         FILE* f = fopen(tmp.c_str(), "wb");
@@ -277,7 +267,7 @@ void shader_cache_seed() {
         ok = fclose(f) == 0 && ok;
         return ok && rename(tmp.c_str(), p.c_str()) == 0;
     };
-    std::string version = slurp(seed + "/version");
+    std::string version = load_file(seed + "/version");
     DIR* d = version.empty() ? nullptr : opendir(seed.c_str());
     if (!d) return;
     std::vector<std::string> names;
@@ -285,12 +275,12 @@ void shader_cache_seed() {
         if (ent->d_name[0] != '.' && strcmp(ent->d_name, "version") != 0) names.push_back(ent->d_name);
     closedir(d);
     std::string id = version + std::to_string(names.size());
-    if (slurp(marker) == id) return;
+    if (load_file(marker) == id) return;
     mkdir(dst.c_str(), 0755);
     int added = 0;
     struct stat st{};
     for (auto& n : names)
-        if (stat((dst + "/" + n).c_str(), &st) != 0 && spit(dst + "/" + n, slurp(seed + "/" + n))) added++;
+        if (stat((dst + "/" + n).c_str(), &st) != 0 && spit(dst + "/" + n, load_file(seed + "/" + n))) added++;
     if (spit(dst + "/version", version)) spit(marker, id);
     LOGI("shader cache: added %d of %zu bundled programs", added, names.size());
 }
