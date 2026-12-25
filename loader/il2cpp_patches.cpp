@@ -70,8 +70,6 @@ static const ManagedPatch kPatches[] = {
     {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "SetCustomKey", 2, PatchKind::Ret, "firebase"},
     {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogException", 1, PatchKind::Ret, "firebase"},
     {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogExceptionAsFatal", 1, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "Log", 1, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "SetUserId", 1, PatchKind::Ret, "firebase"},
     {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "set_IsCrashlyticsCollectionEnabled", 1, PatchKind::Ret, "firebase"},
     {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "Initialize", 0, PatchKind::Ret, "firebase"},
     // Every character counts as unlocked and purchased (incl. the IAP-only modes
