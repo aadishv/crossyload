@@ -110,7 +110,7 @@ async function boot() {
     const apk = await into(U8, big('base.apk'), .5, .3, n => alloc(n + 16)); rest();
     status('Compiling', .85);
     await ready;
-    // --- guest memory: files at the top, then main stack, then heap
+    // --- guest memory: files at the top, below them the heap, then the main stack
     const conf = await patience(confP), files = [['/game/apk/base.apk', apk], ...(conf && q.get('net') !== '0' ? [['/game/firebase.conf', new Uint8Array(conf)]] : []), ...saved];
     const enc = new TextEncoder(), tab = alloc(files.length * 16 + 4096);
     files.forEach(([name, data], i) => { const inMem = Array.isArray(data), p = inMem ? data[0] : alloc(data.length + 16), nm = enc.encode(name), np = alloc(nm.length + 1); if (!inMem) U8.set(data, p); U8.set(nm, np); U32.set([np, nm.length, p, inMem ? data[1] : data.length], (tab >>> 2) + i * 4); });
