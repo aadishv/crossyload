@@ -82,7 +82,7 @@ void jni_init() {
     if (!support) { LOGE("libjnivmsupport.so: %s", linker::dlerror()); abort(); }
     *(void**)linker::dlsym(support, "GetJMethodIDSignature") = (void*)&jnivm::GetJMethodIDSignature;
     auto patch = (void (*)(JNINativeInterface&))linker::dlsym(support, "PatchJNINativeInterface");
-    g_vm->AddHook([patch](JNINativeInterface& ni) { patch(ni); });
+    g_vm->AddHook(patch);
 #endif
     g_vm->initialize();
 
