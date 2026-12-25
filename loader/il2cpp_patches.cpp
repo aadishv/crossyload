@@ -52,14 +52,13 @@ static Il2CppClass* (*il2cpp_object_get_class)(Il2CppObject*);
 static Il2CppObject* (*il2cpp_runtime_invoke)(const MethodInfo*, void*, void**, Il2CppObject**);
 static const char* (*il2cpp_method_get_name)(const MethodInfo*);
 
-enum class PatchKind { Ret, Ret0, Ret1 };
 struct ManagedPatch {
     const char* image;  // e.g. "Firebase.Crashlytics.dll"
     const char* ns;
     const char* klass;
     const char* method;
     int argc;
-    PatchKind kind;
+    bool result;
     const char* why;
 };
 
@@ -67,31 +66,31 @@ struct ManagedPatch {
 // wrappers then throw TypeInitializationException, which kills BootController's
 // startup coroutine (it logs boot stages to Crashlytics). Turn Crashlytics into no-ops.
 static const ManagedPatch kPatches[] = {
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "SetCustomKey", 2, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogException", 1, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogExceptionAsFatal", 1, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "set_IsCrashlyticsCollectionEnabled", 1, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "Initialize", 0, PatchKind::Ret, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "SetCustomKey", 2, false, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogException", 1, false, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogExceptionAsFatal", 1, false, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "set_IsCrashlyticsCollectionEnabled", 1, false, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "Initialize", 0, false, "firebase"},
     // Every character counts as unlocked and purchased (incl. the IAP-only modes
     // like Slippy Penguin's Slip & Slide, which can't be bought without Play billing).
-    {"Assembly-CSharp.dll", "", "Character", "IsUnlocked", 0, PatchKind::Ret1, "unlock all"},
-    {"Assembly-CSharp.dll", "", "Character", "IsPurchased", 0, PatchKind::Ret1, "unlock all"},
+    {"Assembly-CSharp.dll", "", "Character", "IsUnlocked", 0, true, "unlock all"},
+    {"Assembly-CSharp.dll", "", "Character", "IsPurchased", 0, true, "unlock all"},
     // Android-only services without a Java side throw or spam logs during boot:
     // ~600x "PurchaseType not available until store data has loaded", Tenjin NRE,
     // UnityNotificationManager JNI storm + exception, and Play Billing NRE.
-    {"Assembly-CSharp.dll", "", "Character", "GetConfiguredPurchaseType", 0, PatchKind::Ret0, "no play billing"},
-    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_Connect", 0, PatchKind::Ret, "no tenjin"},
-    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_LogEvent", 2, PatchKind::Ret, "no tenjin"},
-    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_LogPurchase", 1, PatchKind::Ret, "no tenjin"},
-    {"Assembly-CSharp.dll", "", "DeviceNotifications", "Startup", 0, PatchKind::Ret, "no android notifications"},
-    {"Assembly-CSharp.dll", "", "DeviceNotifications", "ClearLocalNotifications", 0, PatchKind::Ret, "no android notifications"},
-    {"Assembly-CSharp.dll", "", "DeviceNotifications", "SetLocalNotifications", 0, PatchKind::Ret, "no android notifications"},
-    {"Assembly-CSharp.dll", "", "DeviceNotifications", "OnApplicationPause", 1, PatchKind::Ret, "no android notifications"},
-    {"Assembly-CSharp.dll", "", "GenericBiller", "Init", 0, PatchKind::Ret, "no play billing"},
+    {"Assembly-CSharp.dll", "", "Character", "GetConfiguredPurchaseType", 0, false, "no play billing"},
+    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_Connect", 0, false, "no tenjin"},
+    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_LogEvent", 2, false, "no tenjin"},
+    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_LogPurchase", 1, false, "no tenjin"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "Startup", 0, false, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "ClearLocalNotifications", 0, false, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "SetLocalNotifications", 0, false, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "OnApplicationPause", 1, false, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "GenericBiller", "Init", 0, false, "no play billing"},
 #ifdef CROSSY_WEB
     // No UDP in a browser: the lookup fails at once and is tried again in a new thread every frame. The clock's
     // retries and its last resort over HTTP go on without it.
-    {"Assembly-CSharp.dll", "", "CloudTime", "UpdateNetworkTimeOffset", 0, PatchKind::Ret, "no ntp"},
+    {"Assembly-CSharp.dll", "", "CloudTime", "UpdateNetworkTimeOffset", 0, false, "no ntp"},
 #endif
 };
 
@@ -641,9 +640,9 @@ static void apply_patches() {
             continue;
         }
         uint32_t ret[] = {0xD2800000 /* mov x0, #0 */, 0xD65F03C0 /* ret */};
-        if (p.kind == PatchKind::Ret1) ret[0] = 0xD2800020;
+        if (p.result) ret[0] = 0xD2800020;
         write_code(code, ret, 2);
-        LOGI("il2cpp patch: %s.%s::%s -> %s (%s)", p.ns, p.klass, p.method, p.kind == PatchKind::Ret ? "ret" : "ret const", p.why);
+        LOGI("il2cpp patch: %s.%s::%s -> ret %d (%s)", p.ns, p.klass, p.method, p.result, p.why);
     }
 }
 
