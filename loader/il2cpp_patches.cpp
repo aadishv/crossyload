@@ -90,6 +90,11 @@ static const ManagedPatch kPatches[] = {
     {"Assembly-CSharp.dll", "", "DeviceNotifications", "SetLocalNotifications", 0, PatchKind::Ret, "no android notifications"},
     {"Assembly-CSharp.dll", "", "DeviceNotifications", "OnApplicationPause", 1, PatchKind::Ret, "no android notifications"},
     {"Assembly-CSharp.dll", "", "GenericBiller", "Init", 0, PatchKind::Ret, "no play billing"},
+#ifdef CROSSY_WEB
+    // No UDP in a browser: the lookup fails at once and is tried again in a new thread every frame. The clock's
+    // retries and its last resort over HTTP go on without it.
+    {"Assembly-CSharp.dll", "", "CloudTime", "UpdateNetworkTimeOffset", 0, PatchKind::Ret, "no ntp"},
+#endif
 };
 
 static const Il2CppImage* find_image(const char* name) {
