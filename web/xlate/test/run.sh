@@ -4,7 +4,8 @@
 set -e -o pipefail
 cd "$(dirname "$0")/../../.."; . web/env.sh; W=work/xt; mkdir -p $W; S=${1:-1}
 gcc -O1 -w -static -Wl,-Ttext-segment=0x40000000 -o $W/native web/xlate/test/native.c
-gcc -O1 -w -static -Wl,-Ttext-segment=0x40000000 -o $W/fn_native web/xlate/test/fn_native.c
+# far above what base + 32-bit index * 4 reaches: tested functions must not write into this program
+gcc -O1 -w -static-pie -fPIE -o $W/fn_native web/xlate/test/fn_native.c
 python3 web/xlate/test/gen.py $S $W/t.txt work/lib/libil2cpp.so work/lib/libunity.so
 web/xlate/target/release/xlate difftest $W/t.txt $W/t.wasm
 $W/native $W/t.txt $W/t.bin 6
