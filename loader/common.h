@@ -61,7 +61,7 @@ _JNIEnv* jni_env();      // env for current thread
 void jni_start_unity();  // runs on game thread: libmain + NativeLoader.load + initJni + surface
 bool jni_render_frame();
 void jni_set_paused(bool paused); // the app goes to the background or comes back; between frames, on the game thread
-void jni_post_touch(int action, int pointerId, float x, float y, uint64_t eventNs = 0);
+void jni_post_touch(int action, float x, float y, uint64_t eventNs = 0);
 void jni_post_key(int action, int keycode, uint64_t eventNs = 0);
 void jni_on_resize();
 void jni_save_prefs();

@@ -302,7 +302,7 @@ void define_input(ENV* env) {
     ke->HookInstanceFunction(env, "getCharacters", [](ENV*, Object*) -> std::shared_ptr<String> { return nullptr; });
 }
 
-void jni_post_touch(int action, int pointerId, float x, float y, uint64_t eventNs) {
+void jni_post_touch(int action, float x, float y, uint64_t eventNs) {
     auto env = ENV::FromJNIEnv(jni_env());
     auto e = mk<JMotionEvent>(env, "android/view/MotionEvent");
     jlong now = uptime_ms();
@@ -358,7 +358,7 @@ static void drain_input(JNIEnv* jenv) {
         else {
             auto t = g_synth.front();
             g_synth.pop_front();
-            jni_post_touch(t.action, 0, t.x, t.y);
+            jni_post_touch(t.action, t.x, t.y);
         }
     }
     static auto inject = (jboolean (*)(JNIEnv*, jobject, jobject, jint))native_of(ENV::FromJNIEnv(jenv), "com/unity3d/player/UnityPlayer", "nativeInjectEvent");
