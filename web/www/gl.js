@@ -264,3 +264,4 @@ self.onmessage = e => {
     else if (d.t === 'dump') dump = d.n + 1;
     else if (d.t === 'stats') { post('stats', { ...stats }); }
 };
+post('up');

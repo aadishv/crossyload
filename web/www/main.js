@@ -5,6 +5,8 @@ let part = '';
 const say = m => { if (!m.startsWith('[') && !m.endsWith('\n') && m.length < 40 && !/^.\//.test(m)) { part += m; return; } m = (part + m).trimEnd(); part = ''; if (!m) return; log.push(m); if (log.length > 5000) log.shift(); console.log(m); };
 const status = (m, p) => { $('m').textContent = m; if (p !== undefined) $('b').firstChild.style.width = p * 100 + '%'; };
 const fail = m => { crw.crashes.push(m); console.error(m); $('e').style.display = 'block'; $('e').textContent += m + '\n'; };
+// a worker whose script could not be loaded gives an error without a message: try again after 1, 2 and 4 s, then say so once
+const again = (f, n) => { if (n < 3) { say(`[host] ${f} could not be loaded, trying again`); return new Promise(r => setTimeout(r, 1000 << n, true)); } const m = `${f} could not be loaded. Check your connection and reload the page.`; if (!crw.crashes.includes(m)) fail(m); return false; };
 window.onerror = (m, f, l) => fail(`${m} (${f}:${l})`); window.onunhandledrejection = e => fail(String(e.reason && e.reason.stack || e.reason));
 
 // --- saves live in IndexedDB; without it (db is null) the game starts empty and keeps nothing
@@ -55,7 +57,7 @@ async function boot() {
     const t0 = performance.timeOrigin, idle = [], waiting = []; let count = 0, glw = null, module;
     const I32 = new Int32Array(mem.buffer);
     crw.mem = mem; crw.threads = () => count; crw.idle = () => idle.length;
-    const mk = () => {
+    const mk = (n = 0) => {
         const t = new Worker('thread.js', { name: 'guest' + count }); count++;
         t.onmessage = ({ data: { t: k, m, ...d } }) => {
             switch (k) {
@@ -69,7 +71,7 @@ async function boot() {
                 case 'persist': { if (!db) break; const st = store('readwrite'); st.transaction.onabort = () => { const m = 'Saving failed: ' + st.transaction.error; if (!crw.crashes.includes(m)) fail(m); }; d.data ? st.put(d.data, d.name) : st.delete(d.name); break; }
             }
         };
-        t.onerror = e => fail('worker: ' + e.message);
+        t.onerror = async e => { if (e.message) return fail('worker: ' + e.message); t.terminate(); count--; if (await again('thread.js', n)) mk(n + 1); };
         t.postMessage({ t: 'init', module, mem, t0 }); return t;
     };
     const start = (t, rec) => rec.main || rec.t === 'warm' ? t.postMessage(rec) : t.postMessage({ t: 'run', rec, entry: U32[B + 11] });
@@ -106,7 +108,11 @@ async function boot() {
     status('Starting', 1);
     while (!U32[B + 12]) await new Promise(r => setTimeout(r, 5));
     await listed;
-    glw = new Worker('gl.js', { type: 'module', name: 'gl' });
+    for (let n = 0; ; n++) { // the canvas can be handed over only once: not before the worker and its imports have loaded
+        glw = new Worker('gl.js', { type: 'module', name: 'gl' });
+        const err = await new Promise(ok => { glw.onmessage = () => ok(null); glw.onerror = ok; }); if (!err) break;
+        glw.terminate(); if (err.message || !await again('gl.js', n)) return; // window.onerror shows real exceptions
+    }
     const off = cv.transferControlToOffscreen(); let stats = null;
     glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db?.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
     glw.postMessage({ t: 'init', canvas: off, mem, hdr: U32[B + 12], debug: q.has('gldebug'), softEtc: q.has('softetc'), shaders }, [off]);
