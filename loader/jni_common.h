@@ -52,9 +52,5 @@ struct JLooper : Object {
     void run_pending(); // non-blocking drain (for loopers on externally-driven threads)
 };
 
-// Invoke an interface method on a Java object; handles native proxies.
-std::shared_ptr<Object> java_invoke(ENV* env, const std::shared_ptr<Object>& obj, const char* iface, const char* name,
-                                    const char* sig, std::vector<std::shared_ptr<Object>> args);
-
 void define_runtime(ENV* env);   // jni_runtime.cpp
 void define_android(ENV* env);   // jni_android.cpp

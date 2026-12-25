@@ -4,7 +4,6 @@
 
 #include <chrono>
 #include <algorithm>
-#include <cstring>
 #include <future>
 
 static int64_t now_ms() {
@@ -97,52 +96,38 @@ static jobject local(ENV* env, const std::shared_ptr<Object>& o) {
     return o ? (jobject)JNITypes<std::shared_ptr<Object>>::ToJNIReturnType(env, o) : nullptr;
 }
 
-std::shared_ptr<Object> java_invoke(ENV* env, const std::shared_ptr<Object>& obj, const char* iface, const char* name,
-                                    const char* sig, std::vector<std::shared_ptr<Object>> args) {
-    if (!obj) return nullptr;
+// Invoke an interface method on a native proxy.
+static void java_invoke(ENV* env, const std::shared_ptr<Object>& obj, const char* iface, const char* name, const char* sig, std::vector<std::shared_ptr<Object>> args) {
+    auto p = as<JProxy>(obj.get());
+    if (!p) return;
     JNIEnv* jenv = env->GetJNIEnv();
     auto arr = std::make_shared<Array<Object>>((jsize)args.size());
     for (size_t i = 0; i < args.size(); i++) (*arr)[(jint)i] = args[i];
 
-    if (auto p = as<JProxy>(obj.get())) {
-        jobject result = nullptr;
-        if (p->kind == JProxy::Bridge) {
-            static auto fn = (jobject (*)(JNIEnv*, jclass, jlong, jclass, jobject, jobjectArray))nullptr;
-            if (!fn) {
-                auto c = env->GetClass("bitter/jnibridge/JNIBridge");
-                std::lock_guard<std::mutex> g(c->mtx);
-                fn = (decltype(fn))c->natives["invoke"];
-            }
-            jclass ic = jenv->FindClass(iface);
-            jmethodID mid = jenv->GetMethodID(ic, name, sig);
-            jobject mobj = jenv->ToReflectedMethod(ic, mid, false);
-            result = fn(jenv, jenv->FindClass("bitter/jnibridge/JNIBridge"), p->ptr, ic, mobj, (jobjectArray)local(env, arr));
-        } else {
-            static auto fn = (jobject (*)(JNIEnv*, jclass, jlong, jstring, jobjectArray))nullptr;
-            if (!fn) {
-                auto c = env->GetClass("com/unity3d/player/ReflectionHelper");
-                std::lock_guard<std::mutex> g(c->mtx);
-                fn = (decltype(fn))c->natives["nativeProxyInvoke"];
-            }
-            result = fn(jenv, jenv->FindClass("com/unity3d/player/ReflectionHelper"), p->ptr, jenv->NewStringUTF(name), (jobjectArray)local(env, arr));
+    if (p->kind == JProxy::Bridge) {
+        static auto fn = (jobject (*)(JNIEnv*, jclass, jlong, jclass, jobject, jobjectArray))nullptr;
+        if (!fn) {
+            auto c = env->GetClass("bitter/jnibridge/JNIBridge");
+            std::lock_guard<std::mutex> g(c->mtx);
+            fn = (decltype(fn))c->natives["invoke"];
         }
-        if (jenv->ExceptionCheck()) {
-            LOGW("exception in proxy %s.%s", iface, name);
-            jenv->ExceptionClear();
+        jclass ic = jenv->FindClass(iface);
+        jmethodID mid = jenv->GetMethodID(ic, name, sig);
+        jobject mobj = jenv->ToReflectedMethod(ic, mid, false);
+        fn(jenv, jenv->FindClass("bitter/jnibridge/JNIBridge"), p->ptr, ic, mobj, (jobjectArray)local(env, arr));
+    } else {
+        static auto fn = (jobject (*)(JNIEnv*, jclass, jlong, jstring, jobjectArray))nullptr;
+        if (!fn) {
+            auto c = env->GetClass("com/unity3d/player/ReflectionHelper");
+            std::lock_guard<std::mutex> g(c->mtx);
+            fn = (decltype(fn))c->natives["nativeProxyInvoke"];
         }
-        const char* ret = strchr(sig, ')');
-        bool objectReturn = ret && (ret[1] == 'L' || ret[1] == '[');
-        return objectReturn && result ? JNITypes<std::shared_ptr<Object>>::JNICast(env, result) : nullptr;
+        fn(jenv, jenv->FindClass("com/unity3d/player/ReflectionHelper"), p->ptr, jenv->NewStringUTF(name), (jobjectArray)local(env, arr));
     }
-    // Plain fake object: dispatch through jnivm hooks (void methods only).
-    jobject o = local(env, obj);
-    jmethodID mid = jenv->GetMethodID(jenv->GetObjectClass(o), name, sig);
-    if (mid) {
-        std::vector<jvalue> jv(args.size());
-        for (size_t i = 0; i < args.size(); i++) jv[i].l = local(env, args[i]);
-        jenv->CallVoidMethodA(o, mid, jv.data());
+    if (jenv->ExceptionCheck()) {
+        LOGW("exception in proxy %s.%s", iface, name);
+        jenv->ExceptionClear();
     }
-    return nullptr;
 }
 
 static void run_runnable(const std::shared_ptr<Object>& r) {
