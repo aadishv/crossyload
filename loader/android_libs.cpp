@@ -24,7 +24,7 @@ static int64_t now_ns() {
 }
 
 struct ALooper {
-    struct FdEntry { int fd, ident, events; ALooper_callbackFunc cb; void* data; };
+    struct FdEntry { int fd, events; ALooper_callbackFunc cb; void* data; };
     std::mutex mtx;
     std::vector<FdEntry> fds;
     int wakePipe[2];
@@ -46,11 +46,11 @@ static void ALooper_acquire(ALooper*) {}
 static void ALooper_release(ALooper*) {}
 static void ALooper_wake(ALooper* l) { char c = 1; write(l->wakePipe[1], &c, 1); }
 
-static int ALooper_addFd(ALooper* l, int fd, int ident, int events, ALooper_callbackFunc cb, void* data) {
+static int ALooper_addFd(ALooper* l, int fd, int, int events, ALooper_callbackFunc cb, void* data) {
     std::lock_guard<std::mutex> g(l->mtx);
     for (auto& e : l->fds)
-        if (e.fd == fd) { e = {fd, cb ? ALOOPER_POLL_CALLBACK : ident, events, cb, data}; return 1; }
-    l->fds.push_back({fd, cb ? ALOOPER_POLL_CALLBACK : ident, events, cb, data});
+        if (e.fd == fd) { e = {fd, events, cb, data}; return 1; }
+    l->fds.push_back({fd, events, cb, data});
     ALooper_wake(l);
     return 1;
 }
@@ -62,7 +62,7 @@ static int ALooper_removeFd(ALooper* l, int fd) {
     return removed;
 }
 
-static int ALooper_pollOnce(int timeoutMillis, int* outFd, int* outEvents, void** outData) {
+static int ALooper_pollOnce(int timeoutMillis, int*, int*, void**) {
     ALooper* l = t_looper;
     if (!l) return ALOOPER_POLL_ERROR;
     int64_t deadline = timeoutMillis < 0 ? INT64_MAX : now_ns() + (int64_t)timeoutMillis * 1000000;
@@ -104,15 +104,8 @@ static int ALooper_pollOnce(int timeoutMillis, int* outFd, int* outEvents, void*
             if (pfds[i].revents & POLLOUT) ev |= ALOOPER_EVENT_OUTPUT;
             if (pfds[i].revents & POLLERR) ev |= ALOOPER_EVENT_ERROR;
             if (pfds[i].revents & POLLHUP) ev |= ALOOPER_EVENT_HANGUP;
-            if (e.cb) {
-                if (!e.cb(e.fd, ev, e.data)) ALooper_removeFd(l, e.fd);
-                handledCallback = true;
-            } else {
-                if (outFd) *outFd = e.fd;
-                if (outEvents) *outEvents = ev;
-                if (outData) *outData = e.data;
-                return e.ident;
-            }
+            if (!e.cb(e.fd, ev, e.data)) ALooper_removeFd(l, e.fd);
+            handledCallback = true;
         }
         if (handledCallback) return ALOOPER_POLL_CALLBACK;
     }
