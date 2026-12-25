@@ -18,13 +18,23 @@ const seen = !db ? [] : await new Promise(ok => { const r = db.transaction('shad
 // programs to prelink: those recorded in this browser plus an optional list next to the build (web/test/shaders.sh)
 let shaders = seen; const listed = fetch('data/shaders.json').then(r => r.ok ? r.json() : []).catch(() => []).then(a => { shaders = [...new Map([...a, ...seen].map(x => [JSON.stringify(x), x])).values()]; });
 crw.shaders = () => JSON.stringify(shaders);
-// stream a file straight into guest memory: place(size) returns the destination address
-async function into(U8, { url, size }, part, base, place) {
+// stream a file straight into guest memory: place(size) returns the destination address, or put(bytes, offset, size) stores the pieces itself
+async function into(U8, { url, size }, part, base, place, put) {
     const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
     const total = size || +r.headers.get('x-size') || +r.headers.get('content-length'), at = place(total), b = r.body.getReader(); let n = 0;
-    for (;;) { const { done, value } = await b.read(); if (done) break; if (n + value.length > total) throw new Error(url + ': longer than announced'); U8.set(value, at + n); n += value.length; status('Loading', base + part * n / total); }
+    for (;;) { const { done, value } = await b.read(); if (done) break; if (n + value.length > total) throw new Error(url + ': longer than announced'); put ? put(value, n, total) : U8.set(value, at + n); n += value.length; status('Loading', base + part * n / total); }
     if (n !== total) throw new Error(`${url}: got ${n} of ${total} bytes`);
     return [at, n];
+}
+// image.bin is [n][addr,size]*n, then the segments' data in that order. No second copy in guest memory: pages once written stay resident, zeroed or not
+function segments(U8) {
+    const head = new Uint8Array(4096), v = new DataView(head.buffer);
+    return (b, at, total) => {
+        const end = at + b.length; if (at < 4096) head.set(b.subarray(0, 4096 - at), at);
+        if (end < 4) return; const n = v.getUint32(0, true); let o = 4 + n * 8; if (end < o) return;
+        for (let i = 0; i < n; i++) { const a = v.getUint32(4 + i * 8, true), s = v.getUint32(8 + i * 8, true), from = Math.max(o, at), to = Math.min(o + s, end); if (from < to) U8.set(b.subarray(from - at, to - at), a + from - o); o += s; }
+        if (o !== total) throw new Error(`image.bin: segments end at ${o} of ${total} bytes`);
+    };
 }
 // display refresh rate, from the median of some animation frame intervals
 const refresh = new Promise(ok => { const t = []; const f = n => { t.push(n); if (t.length < 24) return requestAnimationFrame(f); const d = t.slice(1).map((x, i) => x - t[i]).sort((a, b) => a - b); const hz = 1000 / d[d.length >> 1]; ok([30, 48, 60, 72, 75, 90, 100, 120, 144, 165, 240].reduce((a, b) => Math.abs(b - hz) < Math.abs(a - hz) ? b : a)); }; requestAnimationFrame(f); setTimeout(() => ok(60), 1500); });
@@ -39,11 +49,7 @@ async function boot() {
     const modP = WebAssembly.compileStreaming(fetch(big('game.wasm').url));
     const small = f => fetch('data/' + f).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null), confP = small('firebase.conf'), warmP = small('warm.bin');
     let top = meta.pages * 65536; const alloc = n => top = Math.floor((top - n) / 4096) * 4096;
-    { // memory image: parked in the (still unused) heap area, then copied to its segments
-        const [at] = await into(U8, big('image.bin'), .3, 0, () => 0x20000000), v = new DataView(mem.buffer), n = v.getUint32(at, true); let o = at + 4 + n * 8;
-        for (let i = 0; i < n; i++) { const a = v.getUint32(at + 4 + i * 8, true), s = v.getUint32(at + 8 + i * 8, true); U8.copyWithin(a, o, o + s); o += s; }
-        U8.fill(0, at, o);
-    }
+    await into(U8, big('image.bin'), .3, 0, () => 0, segments(U8));
     const wl = await warmP;
     // --- workers: up as soon as the module is, so that functions compile while base.apk still downloads
     const t0 = performance.timeOrigin, idle = [], waiting = []; let count = 0, glw = null, module;
