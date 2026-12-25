@@ -245,7 +245,7 @@ static void glProgramBinary(unsigned, int, const void*, int) {}
 static void glGetProgramBinary(unsigned, int, int* l, unsigned* f, void*) { if (l) *l = 0; if (f) *f = 0; }
 
 // ---------------------------------------------------------------- queries
-static std::vector<std::string> g_ext; static std::string g_extAll, g_renderer = "ANGLE (WebGL)", g_vendor = "Google Inc.";
+static std::vector<std::string> g_ext; static std::string g_extAll, g_renderer = "ANGLE (WebGL)";
 static std::map<uint32_t, std::vector<int>> g_caps;
 static void caps() {
     static bool done; if (done) return; done = true;
@@ -257,7 +257,7 @@ static void caps() {
 }
 static const unsigned char* glGetString(int n) {
     caps(); const char* s = "";
-    switch (n) { case GL_VENDOR: s = g_vendor.c_str(); break; case GL_RENDERER: s = g_renderer.c_str(); break; case GL_VERSION: s = "OpenGL ES 3.0 (WebGL 2.0)"; break; case GL_SHADING_LANGUAGE_VERSION: s = "OpenGL ES GLSL ES 3.00"; break; case GL_EXTENSIONS: s = g_extAll.c_str(); break; default: return nullptr; }
+    switch (n) { case GL_VENDOR: s = "Google Inc."; break; case GL_RENDERER: s = g_renderer.c_str(); break; case GL_VERSION: s = "OpenGL ES 3.0 (WebGL 2.0)"; break; case GL_SHADING_LANGUAGE_VERSION: s = "OpenGL ES GLSL ES 3.00"; break; case GL_EXTENSIONS: s = g_extAll.c_str(); break; default: return nullptr; }
     return (const unsigned char*)s;
 }
 static const unsigned char* glGetStringi(int n, unsigned i) { caps(); return n == GL_EXTENSIONS && i < g_ext.size() ? (const unsigned char*)g_ext[i].c_str() : nullptr; }
