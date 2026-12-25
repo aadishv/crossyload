@@ -174,7 +174,7 @@ function exec(op, p, n) {
         }
         case 9: gl.invalidateFramebuffer(I32[p + 1], [...I32.subarray(p + 3, p + 3 + I32[p + 2])]); return;
         case 10: gl.drawBuffers([...I32.subarray(p + 2, p + 2 + I32[p + 1])]); return;
-        case 11: { const k = I32[p + 1], b = I32[p + 2], i = I32[p + 3]; if (k === 0) gl.clearBufferfv(b, i, F32.slice(p + 4, p + 8)); else if (k === 1) gl.clearBufferiv(b, i, I32.slice(p + 4, p + 8)); else gl.clearBufferuiv(b, i, U32.slice(p + 4, p + 8)); return; }
+        case 11: { const k = I32[p + 1], b = I32[p + 2], i = I32[p + 3]; if (k === 0) gl.clearBufferfv(b, i, F32.slice(p + 4, p + 8)); else gl.clearBufferuiv(b, i, U32.slice(p + 4, p + 8)); return; }
         case 13: sync(p); return;
         case 14: pinfo[I32[p + 1]].attribs.push([I32[p + 2], str(U32[p + 4], I32[p + 3])]); return;
         case 35: case 41: case 73: return; // compileShader, detachShader, validateProgram
