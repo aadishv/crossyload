@@ -117,12 +117,18 @@ static bool write_code(void* at, const uint32_t* insns, size_t count) {
     return true;
 }
 
-void* il2cpp_find_method(const char* image, const char* ns, const char* klass, const char* method, int argc) {
+static Il2CppClass* find_class(const char* image, const char* ns, const char* klass) {
     auto img = find_image(image);
-    if (!img) return nullptr;
-    auto k = il2cpp_class_from_name(img, ns, klass);
-    if (!k) return nullptr;
-    auto m = il2cpp_class_get_method_from_name(k, method, argc);
+    return img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
+}
+
+static const MethodInfo* find_method_info(const char* image, const char* ns, const char* klass, const char* method, int argc) {
+    auto k = find_class(image, ns, klass);
+    return k ? il2cpp_class_get_method_from_name(k, method, argc) : nullptr;
+}
+
+void* il2cpp_find_method(const char* image, const char* ns, const char* klass, const char* method, int argc) {
+    auto m = find_method_info(image, ns, klass, method, argc);
     return m ? m->methodPointer : nullptr;
 }
 
@@ -207,12 +213,6 @@ static bool replace_function(void* target, void* fn) {
     return write_code(target, jump, 4);
 }
 
-static const MethodInfo* find_method_info(const char* image, const char* ns, const char* klass, const char* method, int argc) {
-    auto img = find_image(image);
-    auto k = img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
-    return k ? il2cpp_class_get_method_from_name(k, method, argc) : nullptr;
-}
-
 static Il2CppObject* invoke(const MethodInfo* m, void* self, void** args) {
     if (!m) return nullptr;
     Il2CppObject* exc = nullptr;
@@ -287,10 +287,7 @@ static Il2CppObject* hk_rc_TryRefreshAsync(char*, const void*) { return complete
 
 struct ConfigValueRet { Il2CppObject* data; int64_t source; };
 static ConfigValueRet hk_rc_GetValue(void*, Il2CppString* key, const void*) {
-    static Il2CppClass* byteClass = [] {
-        auto img = find_image("mscorlib.dll");
-        return img ? il2cpp_class_from_name(img, "System", "Byte") : nullptr;
-    }();
+    static Il2CppClass* byteClass = find_class("mscorlib.dll", "System", "Byte");
     std::string v;
     bool found = remote_config_get(utf8(key), v);
     Il2CppObject* arr = il2cpp_array_new(byteClass, v.size());
@@ -439,8 +436,7 @@ static void apply_desktop_tweaks() {
 
 // Patch every method of a class whose name starts with one of the prefixes.
 static void patch_all_named(const char* image, const char* ns, const char* klass, std::initializer_list<const char*> prefixes) {
-    auto img = find_image(image);
-    auto k = img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
+    auto k = find_class(image, ns, klass);
     if (!k) { LOGW("il2cpp patch: class %s.%s not found", ns, klass); return; }
     void* iter = nullptr;
     int count = 0;
@@ -503,8 +499,7 @@ static int patch_calls(void* code, size_t bytes, void* callee, bool tail, uint32
 // and async state machines; overloads each get their own).
 static std::vector<void*> find_nested_methods(const char* image, const char* ns, const char* klass, const char* prefix, const char* method, int argc) {
     std::vector<void*> out;
-    auto img = find_image(image);
-    auto k = img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
+    auto k = find_class(image, ns, klass);
     void* iter = nullptr;
     while (auto n = k ? il2cpp_class_get_nested_types(k, &iter) : nullptr) {
         if (strncmp(il2cpp_class_get_name(n), prefix, strlen(prefix)) != 0) continue;
