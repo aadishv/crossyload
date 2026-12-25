@@ -13,8 +13,6 @@
 // ---------------------------------------------------------------- ALooper
 
 typedef int (*ALooper_callbackFunc)(int fd, int events, void* data);
-typedef void (*AChoreographer_frameCallback)(long frameTimeNanos, void* data);
-typedef void (*AChoreographer_frameCallback64)(int64_t frameTimeNanos, void* data);
 
 enum { ALOOPER_POLL_WAKE = -1, ALOOPER_POLL_CALLBACK = -2, ALOOPER_POLL_TIMEOUT = -3, ALOOPER_POLL_ERROR = -4 };
 enum { ALOOPER_EVENT_INPUT = 1, ALOOPER_EVENT_OUTPUT = 2, ALOOPER_EVENT_ERROR = 4, ALOOPER_EVENT_HANGUP = 8 };
@@ -25,15 +23,12 @@ static int64_t now_ns() {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-struct AChoreographer;
-
 struct ALooper {
     struct FdEntry { int fd, ident, events; ALooper_callbackFunc cb; void* data; };
     std::mutex mtx;
     std::vector<FdEntry> fds;
     int wakePipe[2];
     std::atomic<int> refs{1};
-    AChoreographer* choreographer = nullptr;
     ALooper() {
         pipe(wakePipe);
         fcntl(wakePipe[0], F_SETFL, O_NONBLOCK);
@@ -41,14 +36,6 @@ struct ALooper {
     }
 };
 
-struct AChoreographer {
-    struct Cb { AChoreographer_frameCallback cb; AChoreographer_frameCallback64 cb64; void* data; int64_t due; };
-    std::mutex mtx;
-    std::vector<Cb> pending;
-    ALooper* looper;
-};
-
-static int64_t frame_ns() { return (int64_t)(1e9 / std::max(30.0f, g_window.refreshHz.load())); }
 static thread_local ALooper* t_looper = nullptr;
 
 static ALooper* ALooper_forThread() { return t_looper; }
@@ -76,41 +63,11 @@ static int ALooper_removeFd(ALooper* l, int fd) {
     return removed;
 }
 
-static bool run_choreographer(ALooper* l) {
-    AChoreographer* c = l->choreographer;
-    if (!c) return false;
-    int64_t t = now_ns();
-    std::vector<AChoreographer::Cb> due;
-    {
-        std::lock_guard<std::mutex> g(c->mtx);
-        for (auto it = c->pending.begin(); it != c->pending.end();) {
-            if (it->due <= t) { due.push_back(*it); it = c->pending.erase(it); }
-            else ++it;
-        }
-    }
-    int64_t vsync = t - (t % frame_ns());
-    for (auto& cb : due) {
-        if (cb.cb64) cb.cb64(vsync, cb.data);
-        else cb.cb((long)vsync, cb.data);
-    }
-    return !due.empty();
-}
-
-static int64_t next_choreographer_due(ALooper* l) {
-    AChoreographer* c = l->choreographer;
-    if (!c) return INT64_MAX;
-    std::lock_guard<std::mutex> g(c->mtx);
-    int64_t best = INT64_MAX;
-    for (auto& cb : c->pending) best = std::min(best, cb.due);
-    return best;
-}
-
 static int ALooper_pollOnce(int timeoutMillis, int* outFd, int* outEvents, void** outData) {
     ALooper* l = t_looper;
     if (!l) return ALOOPER_POLL_ERROR;
     int64_t deadline = timeoutMillis < 0 ? INT64_MAX : now_ns() + (int64_t)timeoutMillis * 1000000;
     for (;;) {
-        if (run_choreographer(l)) return ALOOPER_POLL_CALLBACK;
         std::vector<ALooper::FdEntry> entries;
         {
             std::lock_guard<std::mutex> g(l->mtx);
@@ -124,16 +81,13 @@ static int ALooper_pollOnce(int timeoutMillis, int* outFd, int* outEvents, void*
             if (e.events & ALOOPER_EVENT_OUTPUT) ev |= POLLOUT;
             pfds.push_back({e.fd, ev, 0});
         }
-        int64_t now = now_ns();
-        int64_t until = std::min(deadline, next_choreographer_due(l));
-        int waitMs = until == INT64_MAX ? -1 : (int)std::max<int64_t>(0, (until - now + 999999) / 1000000);
+        int waitMs = deadline == INT64_MAX ? -1 : (int)std::max<int64_t>(0, (deadline - now_ns() + 999999) / 1000000);
         int r = poll(pfds.data(), pfds.size(), waitMs);
         if (r < 0) {
             if (errno == EINTR) continue;
             return ALOOPER_POLL_ERROR;
         }
         if (r == 0) {
-            if (run_choreographer(l)) return ALOOPER_POLL_CALLBACK;
             if (now_ns() >= deadline) return ALOOPER_POLL_TIMEOUT;
             continue;
         }
@@ -167,27 +121,10 @@ static int ALooper_pollOnce(int timeoutMillis, int* outFd, int* outEvents, void*
 
 // ---------------------------------------------------------------- AChoreographer
 
-static AChoreographer* AChoreographer_getInstance() {
-    ALooper* l = t_looper;
-    if (!l) return nullptr;
-    if (!l->choreographer) {
-        l->choreographer = new AChoreographer();
-        l->choreographer->looper = l;
-    }
-    return l->choreographer;
-}
-static int64_t next_vsync() {
-    int64_t t = now_ns();
-    return t - (t % frame_ns()) + frame_ns();
-}
-static void AChoreographer_postFrameCallback(AChoreographer* c, AChoreographer_frameCallback cb, void* data) {
-    std::lock_guard<std::mutex> g(c->mtx);
-    c->pending.push_back({cb, nullptr, data, next_vsync()});
-}
-static void AChoreographer_postFrameCallback64(AChoreographer* c, AChoreographer_frameCallback64 cb, void* data) {
-    std::lock_guard<std::mutex> g(c->mtx);
-    c->pending.push_back({nullptr, cb, data, next_vsync()});
-}
+// Only imported: libunity uses these under GameActivity; with an Activity (initJni's type 0) it takes the Java Choreographer.
+static void* AChoreographer_getInstance() { return nullptr; }
+static void AChoreographer_postFrameCallback(void*, void*, void*) {}
+static void AChoreographer_postFrameCallback64(void*, void*, void*) {}
 
 void* looper_prepare_current() { return ALooper_prepare(0); }
 void looper_wake(void* l) { if (l) ALooper_wake((ALooper*)l); }

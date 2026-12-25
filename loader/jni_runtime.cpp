@@ -29,8 +29,8 @@ void JLooper::post(std::function<void()> fn, int64_t delayMs) {
 }
 
 void JLooper::run() {
-    // Like android.os.Looper: Java messages and the thread's native ALooper (fds,
-    // choreographer callbacks) are serviced by the same loop.
+    // Like android.os.Looper: Java messages and the thread's native ALooper (fds) are
+    // serviced by the same loop.
     if (!alooper) alooper = looper_prepare_current();
     for (;;) {
         LocalFrame frame;
