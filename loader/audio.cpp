@@ -5,7 +5,6 @@
 #include <SDL3/SDL.h>
 #include <atomic>
 #include <vector>
-#include <cmath>
 #include <algorithm>
 
 enum { AAUDIO_OK = 0, AAUDIO_ERROR_UNAVAILABLE = -889 };
@@ -46,15 +45,6 @@ static void SDLCALL feed(void* user, SDL_AudioStream* stream, int additional, in
         int n = s->cfg.framesPerCallback > 0 ? s->cfg.framesPerCallback : std::min(frames, s->burst);
         s->scratch.resize((size_t)n * bpf);
         int32_t r = s->cfg.dataCb(s, s->cfg.dataUser, s->scratch.data(), n);
-        static const bool dbg = getenv("CR_AUDIO_DEBUG") != nullptr;
-        if (dbg && s->cfg.format == AAUDIO_FORMAT_PCM_FLOAT) {
-            static int64_t acc = 0;
-            static double peak = 0;
-            const float* f = (const float*)s->scratch.data();
-            for (int i = 0; i < n * s->cfg.channels; i++) peak = std::max(peak, (double)std::abs(f[i]));
-            acc += n;
-            if (acc >= s->cfg.sampleRate) { LOGI("audio: 1s rendered, peak %.3f", peak); acc = 0; peak = 0; }
-        }
         SDL_PutAudioStreamData(stream, s->scratch.data(), n * bpf);
         frames -= n;
         if (r == AAUDIO_CALLBACK_RESULT_STOP) { s->state = AAUDIO_STREAM_STATE_STOPPED; break; }
