@@ -5,9 +5,7 @@ let softEtc = false; // no ETC2 on this GPU: such textures are stored as RGBA8
 const storeFmt = f => softEtc && isEtc(f) ? (isSrgb(f) ? 0x8C43 : 0x8058) : f;
 let gl, canvas, I32, U32, F32, U8, mem, H, RING, MASK, debug = false;
 const O = { buf: [null], tex: [null], fbo: [null], rbo: [null], vao: [null], smp: [null], qry: [null], shd: [null], prog: [null], loc: [null] };
-const KINDS = ['buf', 'tex', 'fbo', 'rbo', 'vao', 'smp', 'qry', 'shd', 'prog'];
-const CREATE = ['createBuffer', 'createTexture', 'createFramebuffer', 'createRenderbuffer', 'createVertexArray', 'createSampler', 'createQuery', 'createShader', 'createProgram'];
-const DELETE = ['deleteBuffer', 'deleteTexture', 'deleteFramebuffer', 'deleteRenderbuffer', 'deleteVertexArray', 'deleteSampler', 'deleteQuery', 'deleteShader', 'deleteProgram'];
+const KINDS = ['buf', 'tex', 'fbo', 'rbo', 'vao', 'smp', 'qry', 'shd', 'prog'], NAMES = ['Buffer', 'Texture', 'Framebuffer', 'Renderbuffer', 'VertexArray', 'Sampler', 'Query', 'Shader', 'Program'];
 const post = (t, m) => self.postMessage({ t, m });
 const dec = new TextDecoder();
 const str = (p, n) => dec.decode(U8.slice(p, p + n));
@@ -129,8 +127,8 @@ const vtx = () => { if (pAB !== lAB) { bindTyped(AB, lAB); pAB = lAB; } };
 function exec(op, p, n) {
     switch (op) {
         case 0: return;
-        case 1: { const k = I32[p + 1]; if (k === 8) { pinfo[I32[p + 2]] = { shaders: [], attribs: [] }; O.prog[I32[p + 2]] = null; return; } O[KINDS[k]][I32[p + 2]] = k === 7 ? { type: I32[p + 3], src: '' } : k === 0 ? { gl: gl.createBuffer(), type: 0, pend: null } : gl[CREATE[k]](); if (k === 1) tinfo[I32[p + 2]] = { w: 0, h: 0, levels: 1, params: new Map(), alpha: false, used: false }; return; }
-        case 2: { const k = I32[p + 1], t = O[KINDS[k]], i = I32[p + 2]; if (k === 7) { t[i] = null; return; } if (t[i]) { if (k === 0) { const b = t[i]; if (lAB === b) lAB = null; if (lCW === b) lCW = null; if (pAB === b) pAB = null; if (pCW === b) pCW = null; gl.deleteBuffer(b.gl); } else gl[DELETE[k]](t[i]); t[i] = null; } return; }
+        case 1: { const k = I32[p + 1]; if (k === 8) { pinfo[I32[p + 2]] = { shaders: [], attribs: [] }; O.prog[I32[p + 2]] = null; return; } O[KINDS[k]][I32[p + 2]] = k === 7 ? { type: I32[p + 3], src: '' } : k === 0 ? { gl: gl.createBuffer(), type: 0, pend: null } : gl['create' + NAMES[k]](); if (k === 1) tinfo[I32[p + 2]] = { w: 0, h: 0, levels: 1, params: new Map(), alpha: false, used: false }; return; }
+        case 2: { const k = I32[p + 1], t = O[KINDS[k]], i = I32[p + 2]; if (k === 7) { t[i] = null; return; } if (t[i]) { if (k === 0) { const b = t[i]; if (lAB === b) lAB = null; if (lCW === b) lCW = null; if (pAB === b) pAB = null; if (pCW === b) pCW = null; gl.deleteBuffer(b.gl); } else gl['delete' + NAMES[k]](t[i]); t[i] = null; } return; }
         case 3: { const sz = I32[p + 3], d = U32[p + 4]; let u = I32[p + 2]; if (!u) u = gl.DYNAMIC_DRAW; const lb = logical(I32[p + 1]); if (lb && !lb.type) { lb.pend = { usage: u, data: d ? U8.slice(d, d + sz) : new Uint8Array(sz) }; return; } const t = up(I32[p + 1]); if (d) gl.bufferData(t, U8.subarray(d, d + sz), u); else gl.bufferData(t, sz, u); return; }
         case 4: { const d = U32[p + 4], lb = logical(I32[p + 1]); if (lb && !lb.type) { if (lb.pend) lb.pend.data.set(U8.subarray(d, d + I32[p + 3]), I32[p + 2]); return; } gl.bufferSubData(up(I32[p + 1]), I32[p + 2], U8.subarray(d, d + I32[p + 3])); return; }
         case 5: {
