@@ -33,9 +33,20 @@ FN _exit_with_stack_teardown
     adrp x9, crw_native
     ldr w9, [x9, :lo12:crw_native]
     cbz w9, crw_exit_stack
+    stp x0, x1, [sp, #-16]!
+    bl crw_thread_cache_release
+    ldp x0, x1, [sp], #16
     mov x8, #215
     svc #0
     mov x0, #0
     mov x8, #93
     svc #0
 END _exit_with_stack_teardown
+
+// joinable threads: like bionic's, but hands the malloc cache on
+FN __exit
+    bl crw_thread_cache_release
+    mov x0, #0
+    mov x8, #93
+    svc #0
+END __exit
