@@ -3,7 +3,7 @@ import { SIMPLE } from './gl_gen.js';
 import { decodeEtc, isEtc, isSrgb } from './etc.js';
 let softEtc = false; // no ETC2 on this GPU: such textures are stored as RGBA8
 const storeFmt = f => softEtc && isEtc(f) ? (isSrgb(f) ? 0x8C43 : 0x8058) : f;
-let gl, canvas, I32, U32, F32, U8, U16, mem, H, RING, MASK, debug = false;
+let gl, canvas, I32, U32, F32, U8, mem, H, RING, MASK, debug = false;
 const O = { buf: [null], tex: [null], fbo: [null], rbo: [null], vao: [null], smp: [null], qry: [null], shd: [null], prog: [null], loc: [null] };
 const KINDS = ['buf', 'tex', 'fbo', 'rbo', 'vao', 'smp', 'qry', 'shd', 'prog'];
 const CREATE = ['createBuffer', 'createTexture', 'createFramebuffer', 'createRenderbuffer', 'createVertexArray', 'createSampler', 'createQuery', 'createShader', 'createProgram'];
@@ -13,18 +13,11 @@ const dec = new TextDecoder();
 const str = (p, n) => dec.decode(U8.slice(p, p + n));
 const stats = { cmds: 0, frames: 0, ms: 0, syncs: 0, warmHits: 0, warmMiss: 0 };
 
-function arr(type, p, bytes) { // typed view over shared memory for an upload of `type`
-    switch (type) {
-        case 0x1401: return U8.subarray(p, p + bytes);
-        case 0x1400: return new Int8Array(mem.buffer, p, bytes);
-        case 0x1406: if (p & 3) break; return F32.subarray(p >>> 2, (p + bytes) / 4);
-        case 0x140B: case 0x1403: case 0x8363: case 0x8033: case 0x8034: if (p & 1) break; return U16.subarray(p >>> 1, (p + bytes) / 2);
-        case 0x1402: if (p & 1) break; return new Int16Array(mem.buffer, p, bytes >> 1);
-        case 0x1404: if (p & 3) break; return I32.subarray(p >>> 2, (p + bytes) / 4);
-        default: if (p & 3) break; return U32.subarray(p >>> 2, (p + bytes) / 4);
-    }
-    const c = U8.slice(p, p + bytes).buffer;
-    return type === 0x1406 ? new Float32Array(c) : type === 0x1404 ? new Int32Array(c) : type === 0x1402 ? new Int16Array(c) : [0x140B, 0x1403, 0x8363, 0x8033, 0x8034].includes(type) ? new Uint16Array(c) : new Uint32Array(c);
+const TYPED = { 0x1400: Int8Array, 0x1406: Float32Array, 0x140B: Uint16Array, 0x1403: Uint16Array, 0x8363: Uint16Array, 0x8033: Uint16Array, 0x8034: Uint16Array, 0x1402: Int16Array, 0x1404: Int32Array };
+function arr(type, p, bytes) { // typed view over shared memory for an upload of `type`, or a copy if p is not aligned for it
+    if (type === 0x1401) return U8.subarray(p, p + bytes);
+    const T = TYPED[type] || Uint32Array, z = T.BYTES_PER_ELEMENT;
+    return p % z ? new T(U8.slice(p, p + bytes).buffer) : new T(mem.buffer, p, bytes / z);
 }
 
 const EXTMAP = {
@@ -248,7 +241,7 @@ self.onmessage = e => {
     const d = e.data;
     if (d.t === 'init') {
         ({ canvas, mem, debug } = d); H = d.hdr >> 2;
-        I32 = new Int32Array(mem.buffer); U32 = new Uint32Array(mem.buffer); F32 = new Float32Array(mem.buffer); U8 = new Uint8Array(mem.buffer); U16 = new Uint16Array(mem.buffer);
+        I32 = new Int32Array(mem.buffer); U32 = new Uint32Array(mem.buffer); F32 = new Float32Array(mem.buffer); U8 = new Uint8Array(mem.buffer);
         RING = U32[H + 6] >> 2; MASK = U32[H + 5] - 1;
         gl = canvas.getContext('webgl2', { alpha: false, depth: true, stencil: true, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
         if (!gl) { post('fatal', 'WebGL 2 is not available in this browser'); return; }
