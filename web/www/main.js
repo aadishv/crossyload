@@ -102,7 +102,7 @@ async function boot() {
     // warm-up in small interleaved slices so that all cores make progress in order of first use
     let warming = 0; const ready = modP.then(m => {
         module = m; say(`[host] module compiled at ${(performance.now() - T | 0)} ms`);
-        if (warmN) { const W = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)), SL = 512, jobs = []; for (let i = 0; i < warmN; i += SL) jobs.push([warmAt + i * 4, Math.min(SL, warmN - i)]);
+        if (warmN) { const W = Math.max(1, Math.min(6, navigator.hardwareConcurrency - 1)), SL = 512, jobs = []; for (let i = 0; i < warmN; i += SL) jobs.push([warmAt + i * 4, Math.min(SL, warmN - i)]);
             warming = jobs.length; let running = 0; const next = () => { while (running < W && jobs.length) { const [ptr, n] = jobs.shift(); running++; const rec = { t: 'warm', ptr, n }; idle.length ? start(idle.pop(), rec) : waiting.push(rec); } }; crw.warmNext = () => { running--; next(); }; next(); }
         for (let i = 0; i < +(q.get('w') || 12); i++) mk();
     }); ready.catch(() => {});
@@ -115,7 +115,7 @@ async function boot() {
     files.forEach(([name, data], i) => { const inMem = Array.isArray(data), p = inMem ? data[0] : alloc(data.length + 16), nm = enc.encode(name), np = alloc(nm.length + 1); if (!inMem) U8.set(data, p); U8.set(nm, np); U32.set([np, nm.length, p, inMem ? data[1] : data.length], (tab >>> 2) + i * 4); });
     const stackLo = meta.heapStart, stackHi = stackLo + (8 << 20), B = BOOT >> 2;
     const cv = $('c'); let ratio, dpr;
-    const size = () => (ratio = devicePixelRatio, dpr = Math.min(ratio || 1, +(q.get('dpr') || 2)), [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1]);
+    const size = () => (ratio = devicePixelRatio, dpr = Math.min(ratio, +(q.get('dpr') || 2)), [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1]);
     let [W, H] = size(); cv.width = W; cv.height = H;
     U32.set([stackHi, top, tab, files.length, W, H], B); F32[B + 6] = dpr; F32[B + 7] = await refresh;
     // --- initial process stack
