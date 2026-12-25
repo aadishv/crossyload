@@ -44,13 +44,11 @@ inline std::shared_ptr<Object> box_value(ENV* env, char t, jvalue v) {
 // A Java thread with a message queue (Looper equivalent).
 struct JLooper : Object {
     std::mutex m;
-    struct Item { int64_t due; std::function<void()> fn; int what; Object* handler; };
+    struct Item { int64_t due; std::function<void()> fn; };
     std::deque<Item> q;
-    std::thread::id tid;
     bool quit = false;
     void* alooper = nullptr; // native ALooper of the thread, woken on post()
-    void post(std::function<void()> fn, int64_t delayMs = 0, int what = -1, Object* handler = nullptr);
-    void remove(int what, Object* handler);
+    void post(std::function<void()> fn, int64_t delayMs = 0);
     void run(); // loop on the current thread
     void run_pending(); // non-blocking drain (for loopers on externally-driven threads)
 };
