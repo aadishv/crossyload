@@ -329,16 +329,16 @@ int main(int argc, char** argv) {
                 if (sscanf(item.c_str(), "%lf:%f,%f>%f,%f", &t, &x, &y, &x2, &y2) < 3) continue;
                 std::this_thread::sleep_until(start + std::chrono::milliseconds((int64_t)(t * 1000)));
                 LOGI("scripted touch %.1f,%.1f", x, y);
-                jni_post_touch(0, 0, x, y);
+                jni_post_touch(0, x, y);
                 if (x2 >= 0) {
                     for (int i = 1; i <= 5; i++) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(16));
-                        jni_post_touch(2, 0, x + (x2 - x) * i / 5, y + (y2 - y) * i / 5);
+                        jni_post_touch(2, x + (x2 - x) * i / 5, y + (y2 - y) * i / 5);
                     }
                     x = x2; y = y2;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(80));
-                jni_post_touch(1, 0, x, y);
+                jni_post_touch(1, x, y);
             }
         }).detach();
     }

@@ -18,8 +18,7 @@ struct CrwBoot {
     volatile uint32_t inHead, inTail; // input queue
     uint32_t threadEntry;             // filled in by the runtime
     uint32_t glRing, audioRing;       // filled in by the runtime
-    int32_t tzOffsetMin;
-    uint32_t flags;                   // 1 = log GL errors, 2 = muted
+    uint32_t unused[2];
     volatile uint32_t hidden;
     uint32_t pad[13];
     struct CrwInput in[256];

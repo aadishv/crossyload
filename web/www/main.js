@@ -86,49 +86,48 @@ async function boot() {
         t.onmessage = ({ data: { t: k, m, ...d } }) => {
             switch (k) {
                 case 'log': say(m); break;
-                case 'ready': crw.inst = m; case 'idle': waiting.length ? start(t, waiting.shift()) : idle.push(t); break;
+                case 'ready': case 'idle': waiting.length ? start(t, waiting.shift()) : idle.push(t); break;
                 case 'spawn': idle.length ? start(idle.pop(), m) : (waiting.push(m), mk()); break;
                 case 'warmed': crw.warmNext(); if (--warming === 0) say(`[host] ${warmN} functions compiled ahead at ${(performance.now() - T | 0)} ms`); break;
                 case 'crash': fail(m); break;
                 case 'share': share(d); break;
-                case 'exit': say(`[host] exit ${m}`); break;
                 case 'persist': { if (!db) break; const st = store('readwrite'); st.transaction.onabort = () => { const m = 'Saving failed: ' + st.transaction.error; if (!crw.crashes.includes(m)) fail(m); }; d.data ? st.put(d.data, d.name) : st.delete(d.name); break; }
             }
         };
         t.onerror = async e => { if (e.message) return fail('worker: ' + e.message); t.terminate(); count--; if (await again('thread.js', n)) mk(n + 1); };
         t.postMessage({ t: 'init', module, mem, t0 }); return t;
     };
-    const start = (t, rec) => rec.main || rec.t === 'warm' ? t.postMessage(rec) : t.postMessage({ t: 'run', rec, entry: U32[B + 11] });
+    const start = (t, rec) => rec.t ? t.postMessage(rec) : t.postMessage({ t: 'run', rec, entry: U32[B + 11] });
     let warmAt = 0, warmN = 0; if (wl && !q.has('nowarm')) { warmN = wl.byteLength >> 2; warmAt = alloc(wl.byteLength); U8.set(new Uint8Array(wl), warmAt); }
     // warm-up in small interleaved slices so that all cores make progress in order of first use
     let warming = 0; const ready = modP.then(m => {
         module = m; say(`[host] module compiled at ${(performance.now() - T | 0)} ms`);
-        if (warmN) { const W = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)), SL = 512, jobs = []; for (let i = 0; i < warmN; i += SL) jobs.push([warmAt + i * 4, Math.min(SL, warmN - i)]);
+        if (warmN) { const W = Math.max(1, Math.min(6, navigator.hardwareConcurrency - 1)), SL = 512, jobs = []; for (let i = 0; i < warmN; i += SL) jobs.push([warmAt + i * 4, Math.min(SL, warmN - i)]);
             warming = jobs.length; let running = 0; const next = () => { while (running < W && jobs.length) { const [ptr, n] = jobs.shift(); running++; const rec = { t: 'warm', ptr, n }; idle.length ? start(idle.pop(), rec) : waiting.push(rec); } }; crw.warmNext = () => { running--; next(); }; next(); }
         for (let i = 0; i < +(q.get('w') || 12); i++) mk();
     }); ready.catch(() => {});
     const apk = await into(U8, big('base.apk'), .5, .3, n => alloc(n + 16)); rest();
     status('Compiling', .85);
     await ready;
-    // --- guest memory: files at the top, then main stack, then heap
+    // --- guest memory: files at the top, below them the heap, then the main stack
     const conf = await patience(confP), files = [['/game/apk/base.apk', apk], ...(conf && q.get('net') !== '0' ? [['/game/firebase.conf', new Uint8Array(conf)]] : []), ...saved];
     const enc = new TextEncoder(), tab = alloc(files.length * 16 + 4096);
     files.forEach(([name, data], i) => { const inMem = Array.isArray(data), p = inMem ? data[0] : alloc(data.length + 16), nm = enc.encode(name), np = alloc(nm.length + 1); if (!inMem) U8.set(data, p); U8.set(nm, np); U32.set([np, nm.length, p, inMem ? data[1] : data.length], (tab >>> 2) + i * 4); });
     const stackLo = meta.heapStart, stackHi = stackLo + (8 << 20), B = BOOT >> 2;
     const cv = $('c'); let ratio, dpr;
-    const size = () => (ratio = devicePixelRatio, dpr = Math.min(ratio || 1, +(q.get('dpr') || 2)), [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1]);
+    const size = () => (ratio = devicePixelRatio, dpr = Math.min(ratio, +(q.get('dpr') || 2)), [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1]);
     let [W, H] = size(); cv.width = W; cv.height = H;
-    U32.set([stackHi, top, tab, files.length, W, H], B); F32[B + 6] = dpr; F32[B + 7] = crw.hz = await refresh; new Int32Array(mem.buffer)[B + 14] = -new Date().getTimezoneOffset();
+    U32.set([stackHi, top, tab, files.length, W, H], B); F32[B + 6] = dpr; F32[B + 7] = await refresh;
     // --- initial process stack
     let sp = stackHi - 4096, s = sp + 2048; const put = t => { const b = enc.encode(t); U8.set(b, s); U8[s + b.length] = 0; const p = s; s += b.length + 1; return p; };
     const V = new BigUint64Array(mem.buffer); let k = sp >> 3; const w = v => V[k++] = BigInt(v);
-    const env = ['PATH=/system/bin', 'ANDROID_ROOT=/system', 'ANDROID_DATA=/data', 'TMPDIR=/tmp', 'TZ=' + tz(), ...(q.get('env') || '').split(',').filter(Boolean), ...(q.get('latency') ? ['CR_LATENCY=1'] : []), ...(q.get('ui') ? ['CR_UI_SCALE=' + q.get('ui')] : []), 'CR_LANG=' + lang(navigator.language)];
+    const env = ['PATH=/system/bin', 'ANDROID_ROOT=/system', 'ANDROID_DATA=/data', 'TMPDIR=/tmp', 'TZ=' + tz(), ...(q.get('env') || '').split(',').filter(Boolean), ...(q.get('ui') ? ['CR_UI_SCALE=' + q.get('ui')] : []), 'CR_LANG=' + lang(navigator.language)];
     w(1); w(put('crossyload')); w(0); env.forEach(e => w(put(e))); w(0);
     const rnd = s; crypto.getRandomValues(new Uint8Array(16)).forEach(b => U8[s++] = b);
     for (const [a, v] of [[3, meta.phdr], [4, 56], [5, meta.phnum], [6, 4096], [7, 0], [9, meta.start], [11, 10123], [12, 10123], [13, 10123], [14, 10123], [16, 3], [17, 100], [23, 0], [25, rnd], [26, 0], [0, 0]]) { w(a); w(v); }
 
     if (q.has('stop')) return;
-    const main = { t: 'main', main: true, start: meta.start, sp }; idle.length ? start(idle.pop(), main) : waiting.unshift(main); // ahead of the warm-up
+    const main = { t: 'main', start: meta.start, sp }; idle.length ? start(idle.pop(), main) : waiting.unshift(main); // ahead of the warm-up
     status('Starting', 1);
     while (!U32[B + 12]) await new Promise(r => setTimeout(r, 5));
     await patience(listed);
@@ -140,13 +139,13 @@ async function boot() {
         const err = await new Promise(ok => { glw.onmessage = () => ok(null); glw.onerror = ok; }); if (!err) break;
         glw.terminate(); if (err.message || !await again('gl.js', n)) return; // window.onerror shows real exceptions
     }
-    const off = cv.transferControlToOffscreen(); let stats = null;
-    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'lost') gone(); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db?.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
+    const off = cv.transferControlToOffscreen(); let stats;
+    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'lost') gone(); else if (data.t === 'stats') stats(data.m); else if (data.t === 'shader') db?.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot(data); };
     glw.postMessage({ t: 'init', canvas: off, mem, hdr: U32[B + 12], debug: q.has('gldebug'), softEtc: q.has('softetc'), shaders }, [off]);
     crw.stats = () => new Promise(r => { stats = r; glw.postMessage({ t: 'stats' }); });
     crw.dump = (n = 1) => new Promise(r => { crw.ondump = r; glw.postMessage({ t: 'dump', n }); });
     crw.shot = fbo => new Promise(r => { crw.onshot = r; glw.postMessage({ t: 'shot', fbo }); });
-    crw.png = async fbo => { // framebuffer as a PNG data URL (debugging)
+    crw.png = async fbo => { // framebuffer as a base64 PNG (debugging)
         const { w, h, px, err } = await crw.shot(fbo), c = new OffscreenCanvas(w, h), x = c.getContext('2d'), im = x.createImageData(w, h);
         for (let y = 0; y < h; y++) im.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4); for (let i = 3; i < im.data.length; i += 4) im.data[i] = 255;
         x.putImageData(im, 0, 0); const b = new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); let s = ''; for (const v of b) s += String.fromCharCode(v); return btoa(s);

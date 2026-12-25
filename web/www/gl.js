@@ -3,35 +3,26 @@ import { SIMPLE } from './gl_gen.js';
 import { decodeEtc, isEtc, isSrgb } from './etc.js';
 let softEtc = false; // no ETC2 on this GPU: such textures are stored as RGBA8
 const storeFmt = f => softEtc && isEtc(f) ? (isSrgb(f) ? 0x8C43 : 0x8058) : f;
-let gl, canvas, I32, U32, F32, U8, U16, mem, H, RING, MASK, debug = false;
+let gl, canvas, I32, U32, F32, U8, mem, H, RING, MASK, debug = false;
 const O = { buf: [null], tex: [null], fbo: [null], rbo: [null], vao: [null], smp: [null], qry: [null], shd: [null], prog: [null], loc: [null] };
-const KINDS = ['buf', 'tex', 'fbo', 'rbo', 'vao', 'smp', 'qry', 'shd', 'prog'];
-const CREATE = ['createBuffer', 'createTexture', 'createFramebuffer', 'createRenderbuffer', 'createVertexArray', 'createSampler', 'createQuery', 'createShader', 'createProgram'];
-const DELETE = ['deleteBuffer', 'deleteTexture', 'deleteFramebuffer', 'deleteRenderbuffer', 'deleteVertexArray', 'deleteSampler', 'deleteQuery', 'deleteShader', 'deleteProgram'];
+const KINDS = ['buf', 'tex', 'fbo', 'rbo', 'vao', 'smp', 'qry', 'shd', 'prog'], NAMES = ['Buffer', 'Texture', 'Framebuffer', 'Renderbuffer', 'VertexArray', 'Sampler', 'Query', 'Shader', 'Program'];
 const post = (t, m) => self.postMessage({ t, m });
 const dec = new TextDecoder();
 const str = (p, n) => dec.decode(U8.slice(p, p + n));
-export const stats = { cmds: 0, draws: 0, frames: 0, ms: 0, syncs: 0, warmHits: 0, warmMiss: 0 };
+const stats = { cmds: 0, frames: 0, ms: 0, syncs: 0, warmHits: 0, warmMiss: 0 };
 
-function arr(type, p, bytes) { // typed view over shared memory for an upload of `type`
-    switch (type) {
-        case 0x1401: return U8.subarray(p, p + bytes);
-        case 0x1400: return new Int8Array(mem.buffer, p, bytes);
-        case 0x1406: if (p & 3) break; return F32.subarray(p >>> 2, (p + bytes) / 4);
-        case 0x140B: case 0x1403: case 0x8363: case 0x8033: case 0x8034: if (p & 1) break; return U16.subarray(p >>> 1, (p + bytes) / 2);
-        case 0x1402: if (p & 1) break; return new Int16Array(mem.buffer, p, bytes >> 1);
-        case 0x1404: if (p & 3) break; return I32.subarray(p >>> 2, (p + bytes) / 4);
-        default: if (p & 3) break; return U32.subarray(p >>> 2, (p + bytes) / 4);
-    }
-    const c = U8.slice(p, p + bytes).buffer;
-    return type === 0x1406 ? new Float32Array(c) : type === 0x1404 ? new Int32Array(c) : type === 0x1402 ? new Int16Array(c) : [0x140B, 0x1403, 0x8363, 0x8033, 0x8034].includes(type) ? new Uint16Array(c) : new Uint32Array(c);
+const TYPED = { 0x1400: Int8Array, 0x1406: Float32Array, 0x140B: Uint16Array, 0x1403: Uint16Array, 0x8363: Uint16Array, 0x8033: Uint16Array, 0x8034: Uint16Array, 0x1402: Int16Array, 0x1404: Int32Array };
+function arr(type, p, bytes) { // typed view over shared memory for an upload of `type`, or a copy if p is not aligned for it
+    if (type === 0x1401) return U8.subarray(p, p + bytes);
+    const T = TYPED[type] || Uint32Array, z = T.BYTES_PER_ELEMENT;
+    return p % z ? new T(U8.slice(p, p + bytes).buffer) : new T(mem.buffer, p, bytes / z);
 }
 
 const EXTMAP = {
     WEBGL_compressed_texture_astc: ['GL_KHR_texture_compression_astc_ldr'], EXT_color_buffer_float: ['GL_EXT_color_buffer_float'], EXT_color_buffer_half_float: ['GL_EXT_color_buffer_half_float'],
     OES_texture_float_linear: ['GL_OES_texture_float_linear'], EXT_texture_filter_anisotropic: ['GL_EXT_texture_filter_anisotropic'], WEBGL_compressed_texture_s3tc: ['GL_EXT_texture_compression_s3tc'],
     WEBGL_compressed_texture_s3tc_srgb: ['GL_EXT_texture_compression_s3tc_srgb'], EXT_texture_compression_bptc: ['GL_EXT_texture_compression_bptc'], EXT_texture_compression_rgtc: ['GL_EXT_texture_compression_rgtc'],
-    WEBGL_compressed_texture_etc: [], EXT_float_blend: ['GL_EXT_float_blend'], EXT_clip_control: [], OES_draw_buffers_indexed: [], KHR_parallel_shader_compile: [],
+    WEBGL_compressed_texture_etc: [], EXT_float_blend: ['GL_EXT_float_blend'], KHR_parallel_shader_compile: [],
 };
 const have = {};
 // --- reply writer
@@ -78,7 +69,6 @@ function sync(p) {
         case 6: { let v = null; try { v = gl.getInternalformatParameter(I32[a], I32[a + 1], gl.SAMPLES); } catch { } gl.getError(); v = v ? [...v] : []; I32[rep] = v.length; v.forEach((x, i) => I32[rep + 1 + i] = x); break; }
         case 7: { const n = I32[a + 2], tmp = new Uint8Array(n), lb = logical(I32[a]); if (lb && !lb.type) { if (lb.pend) tmp.set(lb.pend.data.subarray(I32[a + 1], I32[a + 1] + n)); } else gl.getBufferSubData(up(I32[a]), I32[a + 1], tmp); U8.set(tmp, U32[a + 3]); break; }
         case 8: break;
-        case 9: I32[R] = gl.getError(); break;
     }
     Atomics.store(I32, H + 3, seq); Atomics.notify(I32, H + 3);
 }
@@ -137,8 +127,8 @@ const vtx = () => { if (pAB !== lAB) { bindTyped(AB, lAB); pAB = lAB; } };
 function exec(op, p, n) {
     switch (op) {
         case 0: return;
-        case 1: { const k = I32[p + 1]; if (k === 8) { pinfo[I32[p + 2]] = { shaders: [], attribs: [] }; O.prog[I32[p + 2]] = null; return; } O[KINDS[k]][I32[p + 2]] = k === 7 ? { type: I32[p + 3], src: '' } : k === 0 ? { gl: gl.createBuffer(), type: 0, pend: null } : gl[CREATE[k]](); if (k === 1) tinfo[I32[p + 2]] = { w: 0, h: 0, levels: 1, params: new Map(), alpha: false, used: false }; return; }
-        case 2: { const k = I32[p + 1], t = O[KINDS[k]], i = I32[p + 2]; if (k === 7) { t[i] = null; return; } if (t[i]) { if (k === 0) { const b = t[i]; if (lAB === b) lAB = null; if (lCW === b) lCW = null; if (pAB === b) pAB = null; if (pCW === b) pCW = null; gl.deleteBuffer(b.gl); } else gl[DELETE[k]](t[i]); t[i] = null; } return; }
+        case 1: { const k = I32[p + 1]; if (k === 8) { pinfo[I32[p + 2]] = { shaders: [], attribs: [] }; O.prog[I32[p + 2]] = null; return; } O[KINDS[k]][I32[p + 2]] = k === 7 ? { type: I32[p + 3], src: '' } : k === 0 ? { gl: gl.createBuffer(), type: 0, pend: null } : gl['create' + NAMES[k]](); if (k === 1) tinfo[I32[p + 2]] = { w: 0, h: 0, levels: 1, params: new Map(), alpha: false, used: false }; return; }
+        case 2: { const k = I32[p + 1], t = O[KINDS[k]], i = I32[p + 2]; if (k === 7) { t[i] = null; return; } if (t[i]) { if (k === 0) { const b = t[i]; if (lAB === b) lAB = null; if (lCW === b) lCW = null; if (pAB === b) pAB = null; if (pCW === b) pCW = null; gl.deleteBuffer(b.gl); } else gl['delete' + NAMES[k]](t[i]); t[i] = null; } return; }
         case 3: { const sz = I32[p + 3], d = U32[p + 4]; let u = I32[p + 2]; if (!u) u = gl.DYNAMIC_DRAW; const lb = logical(I32[p + 1]); if (lb && !lb.type) { lb.pend = { usage: u, data: d ? U8.slice(d, d + sz) : new Uint8Array(sz) }; return; } const t = up(I32[p + 1]); if (d) gl.bufferData(t, U8.subarray(d, d + sz), u); else gl.bufferData(t, sz, u); return; }
         case 4: { const d = U32[p + 4], lb = logical(I32[p + 1]); if (lb && !lb.type) { if (lb.pend) lb.pend.data.set(U8.subarray(d, d + I32[p + 3]), I32[p + 2]); return; } gl.bufferSubData(up(I32[p + 1]), I32[p + 2], U8.subarray(d, d + I32[p + 3])); return; }
         case 5: {
@@ -162,8 +152,7 @@ function exec(op, p, n) {
         case 8: {
             const [sub, dim, t, lvl, fmt, x, y, z, ww, h, d, pbo, off] = I32.subarray(p + 1, p + 14), bytes = I32[p + 14], ptr = U32[p + 15];
             if (softEtc && isEtc(fmt)) {
-                const px = decodeEtc(fmt, ww, h, U8.subarray(ptr, ptr + bytes)); // one layer per upload
-                if (dim === 2) { if (sub) gl.texSubImage2D(t, lvl, x, y, ww, h, gl.RGBA, gl.UNSIGNED_BYTE, px); else gl.texImage2D(t, lvl, storeFmt(fmt), ww, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+                if (dim === 2) { const px = decodeEtc(fmt, ww, h, U8.subarray(ptr, ptr + bytes)); if (sub) gl.texSubImage2D(t, lvl, x, y, ww, h, gl.RGBA, gl.UNSIGNED_BYTE, px); else gl.texImage2D(t, lvl, storeFmt(fmt), ww, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, px); }
                 else { const n = bytes / d, all = new Uint8Array(ww * h * 4 * d); for (let i = 0; i < d; i++) all.set(decodeEtc(fmt, ww, h, U8.subarray(ptr + i * n, ptr + (i + 1) * n)), i * ww * h * 4); if (sub) gl.texSubImage3D(t, lvl, x, y, z, ww, h, d, gl.RGBA, gl.UNSIGNED_BYTE, all); else gl.texImage3D(t, lvl, storeFmt(fmt), ww, h, d, 0, gl.RGBA, gl.UNSIGNED_BYTE, all); }
                 return;
             }
@@ -174,7 +163,7 @@ function exec(op, p, n) {
         }
         case 9: gl.invalidateFramebuffer(I32[p + 1], [...I32.subarray(p + 3, p + 3 + I32[p + 2])]); return;
         case 10: gl.drawBuffers([...I32.subarray(p + 2, p + 2 + I32[p + 1])]); return;
-        case 11: { const k = I32[p + 1], b = I32[p + 2], i = I32[p + 3]; if (k === 0) gl.clearBufferfv(b, i, F32.slice(p + 4, p + 8)); else if (k === 1) gl.clearBufferiv(b, i, I32.slice(p + 4, p + 8)); else gl.clearBufferuiv(b, i, U32.slice(p + 4, p + 8)); return; }
+        case 11: { const k = I32[p + 1], b = I32[p + 2], i = I32[p + 3]; if (k === 0) gl.clearBufferfv(b, i, F32.slice(p + 4, p + 8)); else gl.clearBufferuiv(b, i, U32.slice(p + 4, p + 8)); return; }
         case 13: sync(p); return;
         case 14: pinfo[I32[p + 1]].attribs.push([I32[p + 2], str(U32[p + 4], I32[p + 3])]); return;
         case 35: case 41: case 73: return; // compileShader, detachShader, validateProgram
@@ -229,7 +218,7 @@ function drain() {
     Atomics.store(I32, H + 1, tail); Atomics.notify(I32, H + 1);
     return false;
 }
-const chan = new MessageChannel(); let wake = null; chan.port1.onmessage = () => { const r = wake; wake = null; r && r(); };
+const chan = new MessageChannel(); let wake = null; chan.port1.onmessage = () => { const r = wake; wake = null; r(); };
 const nextTask = () => new Promise(r => { wake = r; chan.port2.postMessage(0); });
 async function loop() {
     for (;;) {
@@ -249,14 +238,13 @@ self.onmessage = e => {
     const d = e.data;
     if (d.t === 'init') {
         ({ canvas, mem, debug } = d); H = d.hdr >> 2;
-        I32 = new Int32Array(mem.buffer); U32 = new Uint32Array(mem.buffer); F32 = new Float32Array(mem.buffer); U8 = new Uint8Array(mem.buffer); U16 = new Uint16Array(mem.buffer);
+        I32 = new Int32Array(mem.buffer); U32 = new Uint32Array(mem.buffer); F32 = new Float32Array(mem.buffer); U8 = new Uint8Array(mem.buffer);
         RING = U32[H + 6] >> 2; MASK = U32[H + 5] - 1;
         gl = canvas.getContext('webgl2', { alpha: false, depth: true, stencil: true, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
         if (!gl) { post('fatal', 'WebGL 2 is not available in this browser'); return; }
         canvas.addEventListener('webglcontextlost', () => post('lost'));
         for (const x of Object.keys(EXTMAP)) have[x] = !!gl.getExtension(x);
         softEtc = d.softEtc || !have.WEBGL_compressed_texture_etc; if (softEtc) post('log', '[gl] decoding ETC2 textures in software');
-        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
         warmQueue = d.shaders || [];
         loop().catch(e => post('fatal', 'GL worker: ' + e.stack));
     } else if (d.t === 'shot') shot = { fbo: d.fbo };

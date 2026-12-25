@@ -10,7 +10,6 @@ typedef void (*SDL_AudioStreamCallback)(void*, SDL_AudioStream*, int, int);
 SDL_AudioStream* SDL_OpenAudioDeviceStream(int, const SDL_AudioSpec*, SDL_AudioStreamCallback, void*);
 void SDL_ResumeAudioStreamDevice(SDL_AudioStream*);
 void SDL_PauseAudioStreamDevice(SDL_AudioStream*);
-void SDL_ClearAudioStream(SDL_AudioStream*);
 void SDL_DestroyAudioStream(SDL_AudioStream*);
 void SDL_PutAudioStreamData(SDL_AudioStream*, const void*, int);
 static inline const char* SDL_GetError() { return "?"; }

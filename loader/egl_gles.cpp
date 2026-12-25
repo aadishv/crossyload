@@ -1,4 +1,4 @@
-// libEGL.so / libGLESv2.so / libGLESv3.so backed by ANGLE (Metal).
+// libEGL.so / libGLESv2.so backed by ANGLE (Metal).
 #include "common.h"
 #include "angle_symbols.h"
 
@@ -26,8 +26,6 @@ typedef unsigned int EGLenum;
 typedef intptr_t EGLAttrib;
 
 #define EGL_NONE 0x3038
-#define EGL_RECORDABLE_ANDROID 0x3142
-#define EGL_FRAMEBUFFER_TARGET_ANDROID 0x3147
 #define EGL_PLATFORM_ANGLE_ANGLE 0x3202
 #define EGL_PLATFORM_ANGLE_TYPE_ANGLE 0x3203
 #define EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE 0x3489
@@ -36,9 +34,7 @@ static void* g_egl;
 static void* g_gles;
 static void* (*r_eglGetProcAddress)(const char*);
 static EGLDisplay (*r_eglGetPlatformDisplay)(EGLenum, void*, const EGLAttrib*);
-static EGLDisplay (*r_eglGetPlatformDisplayEXT)(EGLenum, void*, const EGLint*);
 static EGLSurface (*r_eglCreateWindowSurface)(EGLDisplay, EGLConfig, void*, const EGLint*);
-static EGLBoolean (*r_eglChooseConfig)(EGLDisplay, const EGLint*, EGLConfig*, EGLint, EGLint*);
 static EGLContext (*r_eglCreateContext)(EGLDisplay, EGLConfig, EGLContext, const EGLint*);
 static EGLBoolean (*r_eglMakeCurrent)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
 static EGLBoolean (*r_eglDestroyContext)(EGLDisplay, EGLContext);
@@ -109,7 +105,6 @@ static EGLDisplay w_eglGetDisplay(void* native) {
     auto setBlob = (void (*)(EGLDisplay, void*, void*))r_eglGetProcAddress("eglSetBlobCacheFuncsANDROID");
     if (setBlob) {
         g_blobDir = paths::dataDir + "/cache/angle_blobs";
-        mkdir((paths::dataDir + "/cache").c_str(), 0755);
         mkdir(g_blobDir.c_str(), 0755);
         setBlob(g_display, (void*)blob_set, (void*)blob_get);
         LOGI("ANGLE blob cache at %s", g_blobDir.c_str());
@@ -117,44 +112,14 @@ static EGLDisplay w_eglGetDisplay(void* native) {
     return g_display;
 }
 
-static std::vector<EGLint> filter_attribs(const EGLint* attribs, const char* what) {
-    std::vector<EGLint> out;
-    if (attribs) {
-        for (int i = 0; attribs[i] != EGL_NONE; i += 2) {
-            if (attribs[i] == EGL_RECORDABLE_ANDROID || attribs[i] == EGL_FRAMEBUFFER_TARGET_ANDROID) continue;
-            out.push_back(attribs[i]);
-            out.push_back(attribs[i + 1]);
-        }
-    }
-    out.push_back(EGL_NONE);
-    std::string s;
-    for (size_t i = 0; i + 1 < out.size(); i += 2) {
-        char b[32];
-        snprintf(b, sizeof b, "%x=%d ", out[i], out[i + 1]);
-        s += b;
-    }
-    LOGI("%s attribs: %s", what, s.c_str());
-    return out;
-}
-
-static EGLBoolean w_eglChooseConfig(EGLDisplay d, const EGLint* attribs, EGLConfig* configs, EGLint size, EGLint* num) {
-    auto a = filter_attribs(attribs, "eglChooseConfig");
-    EGLBoolean r = r_eglChooseConfig(d, a.data(), configs, size, num);
-    LOGI("eglChooseConfig -> %u, %d configs", r, num ? *num : -1);
-    return r;
-}
-
 static EGLSurface w_eglCreateWindowSurface(EGLDisplay d, EGLConfig c, void* win, const EGLint* attribs) {
-    auto a = filter_attribs(attribs, "eglCreateWindowSurface");
-    EGLSurface s = r_eglCreateWindowSurface(d, c, g_window.metalLayer, a.data());
+    EGLSurface s = r_eglCreateWindowSurface(d, c, g_window.metalLayer, attribs);
     LOGI("eglCreateWindowSurface(%p) -> %p err=%x", win, s, r_eglGetError());
-    if (s) r_eglSwapInterval(d, 0);
     return s;
 }
 
 static EGLContext w_eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext share, const EGLint* attribs) {
-    auto a = filter_attribs(attribs, "eglCreateContext");
-    EGLContext ctx = r_eglCreateContext(d, c, share, a.data());
+    EGLContext ctx = r_eglCreateContext(d, c, share, attribs);
     LOGI("eglCreateContext -> %p err=%x", ctx, ctx ? 0x3000 : r_eglGetError());
     if (ctx && !g_contextConfig) g_contextConfig = c;
     return ctx;
@@ -166,23 +131,18 @@ static EGLContext w_eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext share
 typedef int64_t S; // stack slot
 #define GLFN(name, ...) static void (*r_##name)(__VA_ARGS__);
 GLFN(glBlitFramebuffer, int, int, int, int, int, int, int, int, unsigned, unsigned)
-GLFN(glBlitFramebufferANGLE, int, int, int, int, int, int, int, int, unsigned, unsigned)
-GLFN(glBlitFramebufferNV, int, int, int, int, int, int, int, int, unsigned, unsigned)
 GLFN(glTexSubImage3D, unsigned, int, int, int, int, int, int, int, unsigned, unsigned, const void*)
-GLFN(glTexSubImage3DOES, unsigned, int, int, int, int, int, int, int, unsigned, unsigned, const void*)
 GLFN(glCompressedTexSubImage3D, unsigned, int, int, int, int, int, int, int, unsigned, int, const void*)
-GLFN(glCompressedTexSubImage3DOES, unsigned, int, int, int, int, int, int, int, unsigned, int, const void*)
-GLFN(glClearTexSubImageEXT, unsigned, int, int, int, int, int, int, int, unsigned, unsigned, const void*)
 GLFN(glCopyImageSubData, unsigned, unsigned, int, int, int, int, unsigned, unsigned, int, int, int, int, int, int, int)
 GLFN(glCopyImageSubDataEXT, unsigned, unsigned, int, int, int, int, unsigned, unsigned, int, int, int, int, int, int, int)
 GLFN(glCopyImageSubDataOES, unsigned, unsigned, int, int, int, int, unsigned, unsigned, int, int, int, int, int, int, int)
 
 #define BLIT(name) static void w_##name(int a, int b, int c, int d, int e, int f, int g, int h, S mask, S filter) { r_##name(a, b, c, d, e, f, g, h, (unsigned)mask, (unsigned)filter); }
-BLIT(glBlitFramebuffer) BLIT(glBlitFramebufferANGLE) BLIT(glBlitFramebufferNV)
+BLIT(glBlitFramebuffer)
 #define TSI3(name) static void w_##name(unsigned t, int l, int x, int y, int z, int w, int h, int dd, S fmt, S type, const void* p) { r_##name(t, l, x, y, z, w, h, dd, (unsigned)fmt, (unsigned)type, p); }
-TSI3(glTexSubImage3D) TSI3(glTexSubImage3DOES) TSI3(glClearTexSubImageEXT)
+TSI3(glTexSubImage3D)
 #define CTSI3(name) static void w_##name(unsigned t, int l, int x, int y, int z, int w, int h, int dd, S fmt, S size, const void* p) { r_##name(t, l, x, y, z, w, h, dd, (unsigned)fmt, (int)size, p); }
-CTSI3(glCompressedTexSubImage3D) CTSI3(glCompressedTexSubImage3DOES)
+CTSI3(glCompressedTexSubImage3D)
 #define CISD(name) static void w_##name(unsigned sn, unsigned st, int sl, int sx, int sy, int sz, unsigned dn, unsigned dt, S dl, S dx, S dy, S dz, S w, S h, S d) { r_##name(sn, st, sl, sx, sy, sz, dn, dt, (int)dl, (int)dx, (int)dy, (int)dz, (int)w, (int)h, (int)d); }
 CISD(glCopyImageSubData) CISD(glCopyImageSubDataEXT) CISD(glCopyImageSubDataOES)
 
@@ -219,8 +179,6 @@ static void write_bmp(const char* path, int w, int h, const uint8_t* rgba) {
 // Metal compiler cache before the title screen renders.
 static void start_shader_prewarm() {
     if (getenv("CR_NO_SHADER_PREWARM")) return;
-    if (!g_display || !g_contextConfig || !r_eglCreateContext || !r_eglMakeCurrent || !r_eglDestroyContext ||
-        !r_glCreateProgram || !r_glDeleteProgram || !r_glProgramBinary || !r_glGetProgramiv) return;
     std::thread([] {
         pthread_setname_np("shader-prewarm");
         pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
@@ -286,7 +244,7 @@ static void start_shader_prewarm() {
                 }
                 r_eglMakeCurrent(g_display, nullptr, nullptr, nullptr);
                 r_eglDestroyContext(g_display, ctx);
-                if (r_eglReleaseThread) r_eglReleaseThread();
+                r_eglReleaseThread();
             });
         }
         for (auto& t : workers) t.join();
@@ -301,16 +259,6 @@ static void start_shader_prewarm() {
 // whole cache itself if "version" doesn't match this ANGLE/GPU.
 void shader_cache_seed() {
     std::string seed = paths::root + "/shadercache", dst = paths::extDir + "/cache/UnityShaderCache", marker = dst + ".seed";
-    auto slurp = [](const std::string& p) {
-        std::string s;
-        if (FILE* f = fopen(p.c_str(), "rb")) {
-            char buf[65536];
-            size_t n;
-            while ((n = fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n);
-            fclose(f);
-        }
-        return s;
-    };
     auto spit = [](const std::string& p, const std::string& s) {
         std::string tmp = p + ".tmp";
         FILE* f = fopen(tmp.c_str(), "wb");
@@ -319,7 +267,7 @@ void shader_cache_seed() {
         ok = fclose(f) == 0 && ok;
         return ok && rename(tmp.c_str(), p.c_str()) == 0;
     };
-    std::string version = slurp(seed + "/version");
+    std::string version = load_file(seed + "/version");
     DIR* d = version.empty() ? nullptr : opendir(seed.c_str());
     if (!d) return;
     std::vector<std::string> names;
@@ -327,13 +275,12 @@ void shader_cache_seed() {
         if (ent->d_name[0] != '.' && strcmp(ent->d_name, "version") != 0) names.push_back(ent->d_name);
     closedir(d);
     std::string id = version + std::to_string(names.size());
-    if (slurp(marker) == id) return;
-    mkdir((paths::extDir + "/cache").c_str(), 0755);
+    if (load_file(marker) == id) return;
     mkdir(dst.c_str(), 0755);
     int added = 0;
     struct stat st{};
     for (auto& n : names)
-        if (stat((dst + "/" + n).c_str(), &st) != 0 && spit(dst + "/" + n, slurp(seed + "/" + n))) added++;
+        if (stat((dst + "/" + n).c_str(), &st) != 0 && spit(dst + "/" + n, load_file(seed + "/" + n))) added++;
     if (spit(dst + "/version", version)) spit(marker, id);
     LOGI("shader cache: added %d of %zu bundled programs", added, names.size());
 }
@@ -385,29 +332,24 @@ void egl_gles_register(const std::string& angleDir) {
     if (!g_egl || !g_gles) { LOGE("ANGLE load failed: %s", dlerror()); abort(); }
 
 #define R(lib, name) *(void**)&r_##name = dlsym(lib, #name)
-    R(g_egl, eglGetProcAddress); R(g_egl, eglGetPlatformDisplay); R(g_egl, eglGetPlatformDisplayEXT);
-    R(g_egl, eglCreateWindowSurface); R(g_egl, eglChooseConfig); R(g_egl, eglCreateContext); R(g_egl, eglGetError);
+    R(g_egl, eglGetProcAddress); R(g_egl, eglGetPlatformDisplay);
+    R(g_egl, eglCreateWindowSurface); R(g_egl, eglCreateContext); R(g_egl, eglGetError);
     R(g_egl, eglMakeCurrent); R(g_egl, eglDestroyContext); R(g_egl, eglReleaseThread);
     R(g_egl, eglSwapBuffers); R(g_egl, eglQuerySurface); R(g_egl, eglSwapInterval);
     R(g_gles, glCreateProgram); R(g_gles, glDeleteProgram);
     R(g_gles, glProgramBinary); R(g_gles, glGetProgramiv);
     R(g_gles, glReadPixels); R(g_gles, glGetIntegerv); R(g_gles, glBindFramebuffer);
-    R(g_gles, glBlitFramebuffer); R(g_gles, glBlitFramebufferANGLE); R(g_gles, glBlitFramebufferNV);
-    R(g_gles, glTexSubImage3D); R(g_gles, glTexSubImage3DOES); R(g_gles, glClearTexSubImageEXT);
-    R(g_gles, glCompressedTexSubImage3D); R(g_gles, glCompressedTexSubImage3DOES);
+    R(g_gles, glBlitFramebuffer); R(g_gles, glTexSubImage3D); R(g_gles, glCompressedTexSubImage3D);
     R(g_gles, glCopyImageSubData); R(g_gles, glCopyImageSubDataEXT); R(g_gles, glCopyImageSubDataOES);
 #undef R
 
 #define W(name) if (r_##name) g_glWrappers[#name] = (void*)w_##name
-    W(glBlitFramebuffer); W(glBlitFramebufferANGLE); W(glBlitFramebufferNV);
-    W(glTexSubImage3D); W(glTexSubImage3DOES); W(glClearTexSubImageEXT);
-    W(glCompressedTexSubImage3D); W(glCompressedTexSubImage3DOES);
+    W(glBlitFramebuffer); W(glTexSubImage3D); W(glCompressedTexSubImage3D);
     W(glCopyImageSubData); W(glCopyImageSubDataEXT); W(glCopyImageSubDataOES);
 #undef W
 
     g_eglWrappers = {
         {"eglGetDisplay", (void*)w_eglGetDisplay},
-        {"eglChooseConfig", (void*)w_eglChooseConfig},
         {"eglCreateWindowSurface", (void*)w_eglCreateWindowSurface},
         {"eglCreateContext", (void*)w_eglCreateContext},
         {"eglGetProcAddress", (void*)w_eglGetProcAddress},
@@ -426,7 +368,5 @@ void egl_gles_register(const std::string& angleDir) {
         if (void* p = dlsym(g_gles, angle_gl_symbols[i])) gl[angle_gl_symbols[i]] = p;
     for (auto& w : g_glWrappers) gl[w.first] = w.second;
     linker::load_library("libGLESv2.so", gl);
-    linker::load_library("libGLESv3.so", gl);
-    linker::load_library("libGLESv1_CM.so", SymbolMap{});
     LOGI("ANGLE: %zu EGL, %zu GL symbols", egl.size(), gl.size());
 }

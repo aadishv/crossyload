@@ -62,10 +62,10 @@ index dd71499..bc2a1e4 100644
  	auto && nenv = *env;
  	auto && vm = nenv.GetVM();
 diff --git a/src/jnivm/internal/method.cpp b/src/jnivm/internal/method.cpp
-index a9fe678..f1e8085 100644
+index a9fe678..98bc385 100644
 --- a/src/jnivm/internal/method.cpp
 +++ b/src/jnivm/internal/method.cpp
-@@ -4,6 +4,29 @@
+@@ -4,6 +4,22 @@
  
  using namespace jnivm;
  
@@ -75,18 +75,11 @@ index a9fe678..f1e8085 100644
 +std::string SigShape(const std::string& sig) {
 +    std::string out;
 +    for (size_t i = 0; i < sig.size(); i++) {
-+        char c = sig[i];
-+        if (c == '[') {
-+            while (i < sig.size() && sig[i] == '[') i++;
-+            if (i < sig.size() && sig[i] == 'L') i = sig.find(';', i);
-+            out += 'L';
-+        } else if (c == 'L') {
-+            i = sig.find(';', i);
-+            out += 'L';
-+            if (i == std::string::npos) break;
-+        } else {
-+            out += c;
-+        }
++        char c = sig[i] == '[' ? 'L' : sig[i];
++        while (sig[i] == '[') i++;
++        if (sig[i] == 'L') i = sig.find(';', i);
++        out += c;
++        if (i == std::string::npos) break;
 +    }
 +    return out;
 +}
@@ -95,7 +88,7 @@ index a9fe678..f1e8085 100644
  template<bool isStatic, bool ReturnNull, bool AllowNative, bool trace>
  jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const char *str1) {
      std::shared_ptr<Method> next;
-@@ -33,6 +56,13 @@ jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const cha
+@@ -33,6 +49,13 @@ jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const cha
                                              });
              if (ccl != cur->methods.end()) {
                  next = *ccl;
@@ -109,19 +102,13 @@ index a9fe678..f1e8085 100644
              }
          }
      } else {
-@@ -51,6 +81,16 @@ jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const cha
+@@ -51,6 +74,10 @@ jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const cha
                  }
              }
          }
 +        // Every class implicitly extends java.lang.Object
 +        if(cur && !isStatic && cur->nativeprefix != "java/lang/Object") {
-+            auto objc = env->FindClass("java/lang/Object");
-+            if(objc && (jclass)cur.get() != objc) {
-+                auto id = GetMethodID<isStatic, true, AllowNative, false>(env, objc, str0, str1);
-+                if(id) {
-+                    return id;
-+                }
-+            }
++            if(auto id = GetMethodID<isStatic, true, AllowNative, false>(env, env->FindClass("java/lang/Object"), str0, str1)) return id;
 +        }
          if(ReturnNull) {
  #ifdef JNI_TRACE

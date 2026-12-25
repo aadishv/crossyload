@@ -3,15 +3,13 @@
 #include "zip.h"
 
 #include <mcpelauncher/linker.h>
-#include <unistd.h>
-#include <chrono>
 #include <set>
 #include <SDL3/SDL_timer.h>
 #include <atomic>
 
 VM* g_vm;
-std::shared_ptr<Object> g_activity, g_player, g_appInfo;
-static std::shared_ptr<Object> g_surface;
+std::shared_ptr<Object> g_activity, g_appInfo;
+static std::shared_ptr<Object> g_player, g_surface;
 extern ZipFile g_apk;
 const char* kPkg = "com.yodo1.crossyroad";
 
@@ -22,12 +20,9 @@ _JNIEnv* jni_env() {
     return env;
 }
 
-template <class T> static jobject to_ref(JNIEnv* env, const std::shared_ptr<T>& o) {
-    auto ref = JNITypes<std::shared_ptr<T>>::ToJNIReturnType(ENV::FromJNIEnv(env), o);
-    return env->NewGlobalRef((jobject)ref);
-}
+static jobject to_ref(JNIEnv* env, const std::shared_ptr<Object>& o) { return env->NewGlobalRef(local(ENV::FromJNIEnv(env), o)); }
 
-static void* native_of(ENV* env, const char* cls, const char* name) {
+void* native_of(ENV* env, const char* cls, const char* name) {
     auto c = env->GetClass(cls);
     std::lock_guard<std::mutex> g(c->mtx);
     auto it = c->natives.find(name);
@@ -55,12 +50,7 @@ static void define_unity(ENV* env) {
     up->HookInstanceFunction(env, "initializeGoogleAr", [](ENV*, Object*) -> jboolean { return false; });
     up->HookInstanceFunction(env, "shouldSetGameState", [](ENV*, Object*) -> jboolean { return false; });
     up->HookInstanceFunction(env, "getSplashEnabled", [](ENV*, Object*) -> jboolean { return false; });
-    up->HookInstanceFunction(env, "getHaveAndroidWindowSupport", [](ENV*, Object*) -> jboolean { return false; });
-    up->HookInstanceFunction(env, "isFinishing", [](ENV*, Object*) -> jboolean { return false; });
-    up->HookInstanceFunction(env, "getContext", [](ENV*, Object*) { return g_activity; });
-    up->HookInstanceFunction(env, "getActivity", [](ENV*, Object*) { return g_activity; });
     up->HookGetterFunction(env, "currentActivity", [](ENV*) { return g_activity; });
-    up->HookGetterFunction(env, "currentContext", [](ENV*) { return g_activity; });
     // Application.internetReachability: 2 = ReachableViaLocalAreaNetwork
     up->HookInstanceFunction(env, "getNetworkConnectivity", [](ENV*, Object*) -> jint { return 2; });
     up->HookInstanceFunction(env, "getNetworkProxySettings", [](ENV*, Object*, std::shared_ptr<String>) -> std::shared_ptr<String> { return nullptr; });
@@ -92,7 +82,7 @@ void jni_init() {
     if (!support) { LOGE("libjnivmsupport.so: %s", linker::dlerror()); abort(); }
     *(void**)linker::dlsym(support, "GetJMethodIDSignature") = (void*)&jnivm::GetJMethodIDSignature;
     auto patch = (void (*)(JNINativeInterface&))linker::dlsym(support, "PatchJNINativeInterface");
-    g_vm->AddHook([patch](JNINativeInterface& ni) { patch(ni); });
+    g_vm->AddHook(patch);
 #endif
     g_vm->initialize();
 
@@ -112,7 +102,6 @@ static const char* PA = "com/unity3d/player/UnityPlayerForActivityOrService";
 void jni_start_unity() {
     JNIEnv* jenv = jni_env();
     ENV* env = ENV::FromJNIEnv(jenv);
-    looper_prepare_current();
     jni_attach_game_looper();
 
     std::string libmain = paths::libDir + "/libmain.so";
@@ -198,16 +187,11 @@ struct JKeyEvent : Object {
 };
 
 // CR_LATENCY=1: report how long input waits between the OS event and Unity
-// consuming it (first accessor call inside nativeInjectEvent) and the end of
-// the frame that processed it.
+// consuming it (first accessor call inside nativeInjectEvent).
 
 static void note_consumed(uint64_t hostNs, const char* what) {
-    if (!g_latency || !hostNs) return;
+    if (!g_latency) return;
     LOGI("latency: %s consumed %.2f ms after OS event", what, (SDL_GetTicksNS() - hostNs) / 1e6);
-}
-
-static jlong uptime_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 static std::mutex g_inputMutex;
@@ -230,18 +214,9 @@ void define_input(ENV* env) {
     me->HookInstanceFunction(env, "getActionIndex", [](ENV*, Object*) -> jint { return 0; });
     me->HookInstanceFunction(env, "getPointerCount", [](ENV*, Object*) -> jint { return 1; });
     me->HookInstanceFunction(env, "getPointerId", [](ENV*, Object*, jint) -> jint { return 0; });
-    me->HookInstanceFunction(env, "findPointerIndex", [](ENV*, Object*, jint id) -> jint { return id == 0 ? 0 : -1; });
-    me->HookInstanceFunction(env, "getX", [M](ENV*, Object* o) -> jfloat { return M(o)->x; });
-    me->HookInstanceFunction(env, "getY", [M](ENV*, Object* o) -> jfloat { return M(o)->y; });
     me->HookInstanceFunction(env, "getX", [M](ENV*, Object* o, jint) -> jfloat { return M(o)->x; });
     me->HookInstanceFunction(env, "getY", [M](ENV*, Object* o, jint) -> jfloat { return M(o)->y; });
-    me->HookInstanceFunction(env, "getRawX", [M](ENV*, Object* o) -> jfloat { return M(o)->x; });
-    me->HookInstanceFunction(env, "getRawY", [M](ENV*, Object* o) -> jfloat { return M(o)->y; });
-    me->HookInstanceFunction(env, "getRawX", [M](ENV*, Object* o, jint) -> jfloat { return M(o)->x; });
-    me->HookInstanceFunction(env, "getRawY", [M](ENV*, Object* o, jint) -> jfloat { return M(o)->y; });
-    me->HookInstanceFunction(env, "getAxisValue", [M](ENV*, Object* o, jint axis) -> jfloat { return axis == 0 ? M(o)->x : axis == 1 ? M(o)->y : axis == 2 ? 1.0f : 0.0f; });
     me->HookInstanceFunction(env, "getAxisValue", [M](ENV*, Object* o, jint axis, jint) -> jfloat { return axis == 0 ? M(o)->x : axis == 1 ? M(o)->y : axis == 2 ? 1.0f : 0.0f; });
-    me->HookInstanceFunction(env, "getPressure", [](ENV*, Object*) -> jfloat { return 1.0f; });
     me->HookInstanceFunction(env, "getPressure", [](ENV*, Object*, jint) -> jfloat { return 1.0f; });
     me->HookInstanceFunction(env, "getSize", [](ENV*, Object*, jint) -> jfloat { return 0.1f; });
     me->HookInstanceFunction(env, "getTouchMajor", [](ENV*, Object*) -> jfloat { return 10.0f; });
@@ -250,12 +225,9 @@ void define_input(ENV* env) {
     me->HookInstanceFunction(env, "getToolType", [](ENV*, Object*, jint) -> jint { return 1; }); // TOOL_TYPE_FINGER
     me->HookInstanceFunction(env, "getHistorySize", [](ENV*, Object*) -> jint { return 0; });
     me->HookInstanceFunction(env, "getEventTime", [M](ENV*, Object* o) -> jlong { return M(o)->eventTime; });
-    me->HookInstanceFunction(env, "getEventTimeNano", [M](ENV*, Object* o) -> jlong { return M(o)->eventTime * 1000000; });
     me->HookInstanceFunction(env, "getDownTime", [M](ENV*, Object* o) -> jlong { return M(o)->downTime; });
     me->HookInstanceFunction(env, "getSource", [](ENV*, Object*) -> jint { return 0x1002; }); // SOURCE_TOUCHSCREEN
-    me->HookInstanceFunction(env, "isFromSource", [](ENV*, Object*, jint s) -> jboolean { return (0x1002 & s) == s; });
     me->HookInstanceFunction(env, "getDeviceId", [](ENV*, Object*) -> jint { return 1; });
-    me->HookInstanceFunction(env, "getDisplayId", [](ENV*, Object*) -> jint { return 0; });
     me->HookInstanceFunction(env, "getMetaState", [](ENV*, Object*) -> jint { return 0; });
     me->HookInstanceFunction(env, "getButtonState", [](ENV*, Object*) -> jint { return 0; });
     me->HookInstanceFunction(env, "getFlags", [](ENV*, Object*) -> jint { return 0; });
@@ -286,26 +258,16 @@ void define_input(ENV* env) {
         d->id = id;
         return d;
     });
-    auto D = [](Object* o) { auto d = dynamic_cast<JInputDevice*>(o); return d ? d->id : 0; };
+    auto D = [](Object* o) { return as<JInputDevice>(o)->id; };
     idev->HookInstanceFunction(env, "getId", [D](ENV*, Object* o) -> jint { return D(o); });
     idev->HookInstanceFunction(env, "getSources", [D](ENV*, Object* o) -> jint { return D(o) == 1 ? 0x1002 : 0x101; });
-    idev->HookInstanceFunction(env, "supportsSource", [D](ENV*, Object* o, jint s) -> jboolean { return ((D(o) == 1 ? 0x1002 : 0x101) & s) == s; });
     idev->HookInstanceFunction(env, "getName", [D](ENV*, Object* o) { return jstr(D(o) == 1 ? "touchscreen" : "keyboard"); });
     idev->HookInstanceFunction(env, "getDescriptor", [D](ENV*, Object* o) { return jstr(D(o) == 1 ? "touchscreen-1" : "keyboard-2"); });
     idev->HookInstanceFunction(env, "isVirtual", [](ENV*, Object*) -> jboolean { return false; });
-    idev->HookInstanceFunction(env, "isExternal", [](ENV*, Object*) -> jboolean { return false; });
-    idev->HookInstanceFunction(env, "isEnabled", [](ENV*, Object*) -> jboolean { return true; });
-    idev->HookInstanceFunction(env, "getKeyboardType", [D](ENV*, Object* o) -> jint { return D(o) == 2 ? 2 : 0; });
     idev->HookInstanceFunction(env, "getVendorId", [](ENV*, Object*) -> jint { return 0; });
     idev->HookInstanceFunction(env, "getProductId", [](ENV*, Object*) -> jint { return 0; });
-    idev->HookInstanceFunction(env, "getControllerNumber", [](ENV*, Object*) -> jint { return 0; });
 
     auto ke = env->GetClass("android/view/KeyEvent");
-    ke->Hook(env, "<init>", [](ENV* env, Class*, std::shared_ptr<JKeyEvent> src) -> std::shared_ptr<Object> {
-        auto e = mk<JKeyEvent>(env, "android/view/KeyEvent");
-        if (src) { e->action = src->action; e->keyCode = src->keyCode; e->downTime = src->downTime; e->eventTime = src->eventTime; }
-        return e;
-    });
     auto K = [](Object* o) { return as<JKeyEvent>(o); };
     ke->HookInstanceFunction(env, "getAction", [K](ENV*, Object* o) -> jint { return K(o)->action; });
     ke->HookInstanceFunction(env, "getKeyCode", [K](ENV*, Object* o) -> jint {
@@ -313,32 +275,28 @@ void define_input(ENV* env) {
         if (k->hostNs) { note_consumed(k->hostNs, "key"); k->hostNs = 0; }
         return k->keyCode;
     });
-    ke->HookInstanceFunction(env, "getScanCode", [](ENV*, Object*) -> jint { return 0; });
     ke->HookInstanceFunction(env, "getRepeatCount", [](ENV*, Object*) -> jint { return 0; });
     ke->HookInstanceFunction(env, "getMetaState", [](ENV*, Object*) -> jint { return 0; });
     ke->HookInstanceFunction(env, "getModifiers", [](ENV*, Object*) -> jint { return 0; });
-    auto uni = [](JKeyEvent* k) -> jint {
-        int c = k->keyCode;
+    ke->HookInstanceFunction(env, "getUnicodeChar", [K](ENV*, Object* o) -> jint {
+        int c = K(o)->keyCode;
         if (c >= 29 && c <= 54) return 'a' + (c - 29);
         if (c >= 7 && c <= 16) return '0' + (c - 7);
         if (c == 62) return ' ';
         return 0;
-    };
-    ke->HookInstanceFunction(env, "getUnicodeChar", [K, uni](ENV*, Object* o) -> jint { return uni(K(o)); });
-    ke->HookInstanceFunction(env, "getUnicodeChar", [K, uni](ENV*, Object* o, jint) -> jint { return uni(K(o)); });
+    });
     ke->HookInstanceFunction(env, "getSource", [](ENV*, Object*) -> jint { return 0x101; }); // SOURCE_KEYBOARD
     ke->HookInstanceFunction(env, "getDeviceId", [](ENV*, Object*) -> jint { return 2; });
     ke->HookInstanceFunction(env, "getEventTime", [K](ENV*, Object* o) -> jlong { return K(o)->eventTime; });
     ke->HookInstanceFunction(env, "getDownTime", [K](ENV*, Object* o) -> jlong { return K(o)->downTime; });
     ke->HookInstanceFunction(env, "getFlags", [](ENV*, Object*) -> jint { return 0; });
-    ke->HookInstanceFunction(env, "isSystem", [](ENV*, Object*) -> jboolean { return false; });
     ke->HookInstanceFunction(env, "getCharacters", [](ENV*, Object*) -> std::shared_ptr<String> { return nullptr; });
 }
 
-void jni_post_touch(int action, int pointerId, float x, float y, uint64_t eventNs) {
+void jni_post_touch(int action, float x, float y, uint64_t eventNs) {
     auto env = ENV::FromJNIEnv(jni_env());
     auto e = mk<JMotionEvent>(env, "android/view/MotionEvent");
-    jlong now = uptime_ms();
+    jlong now = now_ms();
     if (action == 0) g_downTime = now;
     e->action = action;
     e->x = x;
@@ -359,7 +317,7 @@ void jni_post_key(int action, int keycode, uint64_t eventNs) {
     auto e = mk<JKeyEvent>(env, "android/view/KeyEvent");
     e->action = action;
     e->keyCode = keycode;
-    e->downTime = e->eventTime = uptime_ms();
+    e->downTime = e->eventTime = now_ms();
     e->hostNs = eventNs;
     {
         std::lock_guard<std::mutex> g(g_inputMutex);
@@ -391,7 +349,7 @@ static void drain_input(JNIEnv* jenv) {
         else {
             auto t = g_synth.front();
             g_synth.pop_front();
-            jni_post_touch(t.action, 0, t.x, t.y);
+            jni_post_touch(t.action, t.x, t.y);
         }
     }
     static auto inject = (jboolean (*)(JNIEnv*, jobject, jobject, jint))native_of(ENV::FromJNIEnv(jenv), "com/unity3d/player/UnityPlayer", "nativeInjectEvent");
@@ -419,7 +377,7 @@ static void drain_input(JNIEnv* jenv) {
             }
             if (k->action == 1 && swallowedUp.erase(k->keyCode)) continue;
         }
-        jobject ref = (jobject)JNITypes<std::shared_ptr<Object>>::ToJNIReturnType(ENV::FromJNIEnv(jenv), e);
+        jobject ref = local(ENV::FromJNIEnv(jenv), e);
         inject(jenv, r_player, ref, 0);
     }
 }
@@ -434,5 +392,5 @@ static void handle_resize(JNIEnv* jenv) {
     static auto changed = (void (*)(JNIEnv*, jobject))native_of(env, PA, "nativeSendSurfaceChangedEvent");
     LOGI("surface resized to %dx%d", g_window.widthPx.load(), g_window.heightPx.load());
     recreate(jenv, r_player, 0, r_surface);
-    if (changed) changed(jenv, r_player);
+    changed(jenv, r_player);
 }

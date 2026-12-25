@@ -72,8 +72,8 @@ static void load_native_image(const char* path) { // debugging on Linux: map the
 }
 
 static void post_input(int type, int key, float x, float y) {
-    if (type == 5) jni_post_touch(3, 0, x, y); // ACTION_CANCEL
-    else if (type < 3) jni_post_touch(type, 0, x, y);
+    if (type == 5) jni_post_touch(3, x, y); // ACTION_CANCEL
+    else if (type < 3) jni_post_touch(type, x, y);
     else jni_post_key(type - 3, key);
 }
 static void pump_input() {

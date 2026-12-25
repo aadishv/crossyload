@@ -174,7 +174,7 @@ static bool handle_phased_scroll(NSEvent* ev) {
         SDL_GetMouseState(&mx, &my);
         tx = mx * s; ty = my * s;
         touching = true;
-        jni_post_touch(ACTION_DOWN, 0, tx, ty, SDL_GetTicksNS());
+        jni_post_touch(ACTION_DOWN, tx, ty, SDL_GetTicksNS());
     }
     if (!touching) return true;
     float sign = ev.directionInvertedFromDevice ? 1.0f : -1.0f; // always follow the fingers
@@ -182,11 +182,11 @@ static bool handle_phased_scroll(NSEvent* ev) {
     float dx = ev.scrollingDeltaX * sign * k, dy = ev.scrollingDeltaY * sign * k;
     if (dx || dy) {
         tx += dx; ty += dy;
-        jni_post_touch(ACTION_MOVE, 0, tx, ty, SDL_GetTicksNS());
+        jni_post_touch(ACTION_MOVE, tx, ty, SDL_GetTicksNS());
     }
     if (p & (NSEventPhaseEnded | NSEventPhaseCancelled)) {
         touching = false;
-        jni_post_touch(ACTION_UP, 0, tx, ty, SDL_GetTicksNS());
+        jni_post_touch(ACTION_UP, tx, ty, SDL_GetTicksNS());
     }
     return true;
 }
@@ -219,7 +219,7 @@ void window_run_event_loop() {
             if (my > 40) set_window_buttons(false); // keep them while hovering the title bar
         }
         if (scrolling && SDL_GetTicks() - lastWheel > 120) {
-            jni_post_touch(ACTION_UP, 0, sx, sy);
+            jni_post_touch(ACTION_UP, sx, sy);
             scrolling = false;
         }
         if (!got) continue;
@@ -239,13 +239,13 @@ void window_run_event_loop() {
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (e.button.button == SDL_BUTTON_LEFT) {
                 mouseDown = true;
-                jni_post_touch(ACTION_DOWN, 0, e.button.x * s, e.button.y * s, e.button.timestamp);
+                jni_post_touch(ACTION_DOWN, e.button.x * s, e.button.y * s, e.button.timestamp);
             }
             break;
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e.button.button == SDL_BUTTON_LEFT && mouseDown) {
                 mouseDown = false;
-                jni_post_touch(ACTION_UP, 0, e.button.x * s, e.button.y * s, e.button.timestamp);
+                jni_post_touch(ACTION_UP, e.button.x * s, e.button.y * s, e.button.timestamp);
             }
             break;
         case SDL_EVENT_MOUSE_WHEEL: {
@@ -254,19 +254,19 @@ void window_run_event_loop() {
             const float k = 18.0f * s; // pixels per wheel unit
             if (!scrolling) {
                 sx = e.wheel.mouse_x * s; sy = e.wheel.mouse_y * s;
-                jni_post_touch(ACTION_DOWN, 0, sx, sy, e.wheel.timestamp);
+                jni_post_touch(ACTION_DOWN, sx, sy, e.wheel.timestamp);
                 scrolling = true;
             }
             sx += e.wheel.x * dir * k;
             sy -= e.wheel.y * dir * k;
-            jni_post_touch(ACTION_MOVE, 0, sx, sy, e.wheel.timestamp);
+            jni_post_touch(ACTION_MOVE, sx, sy, e.wheel.timestamp);
             lastWheel = SDL_GetTicks();
             break;
         }
         case SDL_EVENT_MOUSE_MOTION:
             g_lastMouseMove = SDL_GetTicks();
             set_window_buttons(true);
-            if (mouseDown) jni_post_touch(ACTION_MOVE, 0, e.motion.x * s, e.motion.y * s, e.motion.timestamp);
+            if (mouseDown) jni_post_touch(ACTION_MOVE, e.motion.x * s, e.motion.y * s, e.motion.timestamp);
             break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP: {

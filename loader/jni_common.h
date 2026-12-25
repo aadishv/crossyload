@@ -1,7 +1,7 @@
 #pragma once
 #include "common.h"
 #include <jnivm.h>
-#include <condition_variable>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -10,7 +10,7 @@
 using namespace jnivm;
 
 extern VM* g_vm;
-extern std::shared_ptr<Object> g_activity, g_player, g_appInfo;
+extern std::shared_ptr<Object> g_activity, g_appInfo;
 extern const char* kPkg;
 
 template <class T = Object> inline std::shared_ptr<T> mk(ENV* env, const char* cls) {
@@ -22,11 +22,8 @@ inline std::shared_ptr<String> jstr(const std::string& s) { return std::make_sha
 inline std::string sstr(const std::shared_ptr<String>& s) { return s ? std::string(*s) : std::string(); }
 inline std::string sstr(Object* o) { auto s = dynamic_cast<String*>(o); return s ? std::string(*s) : std::string(); }
 template <class T> inline T* as(Object* o) { return dynamic_cast<T*>(o); }
-inline std::shared_ptr<Object> self_ptr(Object* o) { return o ? o->shared_from_this() : nullptr; }
-inline std::string class_name(Object* o) {
-    auto c = o ? o->clazz.lock() : nullptr;
-    return c ? c->getName() : "?";
-}
+inline jobject local(ENV* env, const std::shared_ptr<Object>& o) { return o ? (jobject)JNITypes<std::shared_ptr<Object>>::ToJNIReturnType(env, o) : nullptr; }
+inline int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 void jextends(ENV* env, const char* cls, const char* base);
 
@@ -49,27 +46,15 @@ inline std::shared_ptr<Object> box_value(ENV* env, char t, jvalue v) {
 
 // A Java thread with a message queue (Looper equivalent).
 struct JLooper : Object {
-    std::string name;
     std::mutex m;
-    std::condition_variable cv;
-    struct Item { int64_t due; uint64_t seq; std::function<void()> fn; int what; Object* handler; };
+    struct Item { int64_t due; std::function<void()> fn; };
     std::deque<Item> q;
-    uint64_t seq = 0;
-    std::thread::id tid;
-    bool quit = false;
     void* alooper = nullptr; // native ALooper of the thread, woken on post()
-    void post(std::function<void()> fn, int64_t delayMs = 0, int what = -1, Object* handler = nullptr);
-    void remove(int what, Object* handler);
+    void post(std::function<void()> fn, int64_t delayMs = 0);
     void run(); // loop on the current thread
-    bool run_pending(); // non-blocking drain (for loopers on externally-driven threads)
+    void run_pending(); // non-blocking drain (for loopers on externally-driven threads)
 };
-std::shared_ptr<JLooper> start_looper_thread(ENV* env, const std::string& name);
-std::shared_ptr<JLooper> ui_looper();
-std::shared_ptr<JLooper> current_looper();
 
-// Invoke an interface method on a Java object; handles native proxies.
-std::shared_ptr<Object> java_invoke(ENV* env, const std::shared_ptr<Object>& obj, const char* iface, const char* name,
-                                    const char* sig, std::vector<std::shared_ptr<Object>> args);
-
+void* native_of(ENV* env, const char* cls, const char* name); // jni_unity.cpp: a method registered with RegisterNatives
 void define_runtime(ENV* env);   // jni_runtime.cpp
 void define_android(ENV* env);   // jni_android.cpp

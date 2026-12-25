@@ -5,7 +5,6 @@
 #include <mcpelauncher/linker.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
-#include <GLES2/gl2ext.h>
 #include <string.h>
 #include <algorithm>
 #include <map>
@@ -15,13 +14,11 @@
 static constexpr uint32_t RW = 1u << 21; // ring words (8 MB)
 static constexpr uint32_t REPLY = 1u << 18;
 static struct {
-    volatile uint32_t head, tail, asleep, replySeq, swaps, size, ring, reply; // 0..7
-    volatile uint32_t ret[8];                                                 // 8..15
-    volatile uint32_t stats[16];
+    volatile uint32_t head, tail, asleep, replySeq, swaps, size, ring, reply, ret; // words 0..8, read by gl.js
 } H __attribute__((aligned(64)));
 static uint32_t g_ringMem[RW] __attribute__((aligned(4096)));
 static uint32_t g_reply[REPLY / 4];
-static uint32_t g_pos, g_len, g_seq;
+static uint32_t g_pos, g_len, g_seq, g_syncs;
 static bool g_stub;
 uint32_t* gl_ring_info() { H.size = RW; H.ring = (uint32_t)(uintptr_t)g_ringMem; H.reply = (uint32_t)(uintptr_t)g_reply; return (uint32_t*)&H; }
 void gl_native_stub() { g_stub = true; gl_ring_info(); }
@@ -50,15 +47,15 @@ static inline uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u;
 namespace gli { // same names as the C API, so lookups below resolve here
 #include "gl_gen.h"
 
-enum { NOP = 0, OP_GEN = 1, OP_DEL, OP_BUFDATA, OP_BUFSUB, OP_UNIFORM, OP_SHSRC, OP_TEXIMG, OP_CTEXIMG, OP_INVAL, OP_DRAWBUFS, OP_CLEARBUF, OP_SWAP, OP_SYNC, OP_ATTRLOC, OP_CREATE, /*16.. generated*/ };
-enum { S_CAPS = 1, S_GETI, S_REFLECT, S_FBSTATUS, S_READPIX, S_INTFMT, S_GETBUF, S_FINISH, S_ERROR };
+enum { OP_GEN = 1, OP_DEL, OP_BUFDATA, OP_BUFSUB, OP_UNIFORM, OP_SHSRC, OP_TEXIMG, OP_CTEXIMG, OP_INVAL, OP_DRAWBUFS, OP_CLEARBUF, OP_SWAP, OP_SYNC, OP_ATTRLOC, /*16.. generated*/ };
+enum { S_CAPS = 1, S_GETI, S_REFLECT, S_FBSTATUS, S_READPIX, S_INTFMT, S_GETBUF, S_FINISH };
 
 static uint32_t gl_sync(uint32_t what, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0, uint32_t d = 0, uint32_t e = 0, uint32_t f = 0, uint32_t g = 0) {
-    if (g_stub) { H.ret[0] = what == S_FBSTATUS ? GL_FRAMEBUFFER_COMPLETE : 0; memset(g_reply, 0, 64); if (what == S_REFLECT) g_reply[0] = 1; return H.ret[0]; }
+    if (g_stub) { H.ret = what == S_FBSTATUS ? GL_FRAMEBUFFER_COMPLETE : 0; memset(g_reply, 0, 64); if (what == S_REFLECT) g_reply[0] = 1; return H.ret; }
     uint32_t s = ++g_seq;
     uint32_t* p = gl_cmd(OP_SYNC, 9); p[1] = what; p[2] = s; p[3] = a; p[4] = b; p[5] = c; p[6] = d; p[7] = e; p[8] = f; p[9] = g; gl_commit(); kick();
-    H.stats[0]++;
-    for (;;) { uint32_t r = __atomic_load_n(&H.replySeq, __ATOMIC_ACQUIRE); if (r == s) return H.ret[0]; crw_futex_wait(&H.replySeq, r, 100000000); }
+    g_syncs++;
+    for (;;) { uint32_t r = __atomic_load_n(&H.replySeq, __ATOMIC_ACQUIRE); if (r == s) return H.ret; crw_futex_wait(&H.replySeq, r, 100000000); }
 }
 // payload commands: small data travels in the ring, big data is read in place while we wait
 static void gl_payload(uint32_t op, const uint32_t* a, uint32_t n, const void* data, uint32_t bytes) {
@@ -76,7 +73,7 @@ static void gl_payload(uint32_t op, const uint32_t* a, uint32_t n, const void* d
 struct BufInfo { uint32_t size = 0; uint8_t* map = nullptr; uint32_t mapOff = 0, mapLen = 0, access = 0; };
 static std::vector<BufInfo> g_bufs(1);
 static uint32_t g_bound[16]; // by slot
-static uint32_t g_fbDraw, g_fbRead, g_prog, g_vao, g_rbo, g_act = GL_TEXTURE0, g_vp[4], g_sc[4], g_unpackAlign = 4, g_unpackRow, g_unpackImg, g_packAlign = 4, g_packRow, g_skipR, g_skipP, g_skipI;
+static uint32_t g_fbDraw, g_fbRead, g_prog, g_vao, g_rbo, g_act = GL_TEXTURE0, g_vp[4], g_sc[4], g_unpackAlign = 4, g_unpackRow, g_unpackImg, g_packAlign = 4, g_skipR, g_skipP, g_skipI;
 static std::map<uint32_t, uint32_t> g_vaoElem; static std::map<uint64_t, uint32_t> g_texBind;
 static int slot(int t) { switch (t) { case GL_ARRAY_BUFFER: return 0; case GL_ELEMENT_ARRAY_BUFFER: return 1; case GL_UNIFORM_BUFFER: return 2; case GL_PIXEL_UNPACK_BUFFER: return 3; case GL_PIXEL_PACK_BUFFER: return 4; case GL_COPY_READ_BUFFER: return 5; case GL_COPY_WRITE_BUFFER: return 6; case GL_TRANSFORM_FEEDBACK_BUFFER: return 7; } return 8; }
 
@@ -88,40 +85,29 @@ static void glBindFramebuffer(int t, unsigned f) { if (t != GL_READ_FRAMEBUFFER)
 static void glUseProgram(unsigned p) { g_prog = p; enc_glUseProgram(p); }
 static void glActiveTexture(int t) { g_act = t; enc_glActiveTexture(t); }
 static void glBindTexture(int t, unsigned x) { g_texBind[(uint64_t)g_act << 32 | (uint32_t)t] = x; enc_glBindTexture(t, x); }
-static void glBindSampler(int u, unsigned s) { enc_glBindSampler(u, s); }
 static void glBindRenderbuffer(int t, unsigned r) { g_rbo = r; enc_glBindRenderbuffer(t, r); }
 static void glViewport(int x, int y, int w, int h) { g_vp[0] = x; g_vp[1] = y; g_vp[2] = w; g_vp[3] = h; enc_glViewport(x, y, w, h); }
 static void glScissor(int x, int y, int w, int h) { g_sc[0] = x; g_sc[1] = y; g_sc[2] = w; g_sc[3] = h; enc_glScissor(x, y, w, h); }
 static void glEnable(int c) { if (c == 0x92E0 || c == 0x8242 || c == 0x8DB9) return; enc_glEnable(c); } // debug output, framebuffer_srgb
 static void glDisable(int c) { if (c == 0x92E0 || c == 0x8242 || c == 0x8DB9) return; enc_glDisable(c); }
 static void glPixelStorei(int n, int v) {
-    switch (n) { case GL_UNPACK_ALIGNMENT: g_unpackAlign = v; break; case GL_UNPACK_ROW_LENGTH: g_unpackRow = v; break; case GL_UNPACK_IMAGE_HEIGHT: g_unpackImg = v; break; case GL_PACK_ALIGNMENT: g_packAlign = v; break; case GL_PACK_ROW_LENGTH: g_packRow = v; break;
+    switch (n) { case GL_UNPACK_ALIGNMENT: g_unpackAlign = v; break; case GL_UNPACK_ROW_LENGTH: g_unpackRow = v; break; case GL_UNPACK_IMAGE_HEIGHT: g_unpackImg = v; break; case GL_PACK_ALIGNMENT: g_packAlign = v; break;
         case GL_UNPACK_SKIP_ROWS: g_skipR = v; break; case GL_UNPACK_SKIP_PIXELS: g_skipP = v; break; case GL_UNPACK_SKIP_IMAGES: g_skipI = v; break; }
     enc_glPixelStorei(n, v);
 }
-static void glReadBuffer(int b) { enc_glReadBuffer(b); }
-static void glDrawElements(int m, int n, int t, const void* i) { enc_glDrawElements(m, n, t, i); }
-static void glDrawElementsInstanced(int m, int n, int t, const void* i, int c) { enc_glDrawElementsInstanced(m, n, t, i, c); }
-static int fixfmt(int f) { return f == 0x81A5 ? 0x81A5 : f; }
-static void glRenderbufferStorage(int t, int f, int w, int h) { enc_glRenderbufferStorage(t, fixfmt(f), w, h); }
-static void glTexStorage2D(int t, int l, int f, int w, int h) { enc_glTexStorage2D(t, l, f, w, h); }
-static void glTexStorage3D(int t, int l, int f, int w, int h, int d) { enc_glTexStorage3D(t, l, f, w, h, d); }
-static void glFramebufferTexture2D(int t, int a, int tt, unsigned x, int l) { enc_glFramebufferTexture2D(t, a, tt, x, l); }
-static void glFramebufferTextureLayer(int t, int a, unsigned x, int l, int z) { enc_glFramebufferTextureLayer(t, a, x, l, z); }
-static void glFramebufferRenderbuffer(int t, int a, int rt, unsigned r) { enc_glFramebufferRenderbuffer(t, a, rt, r); }
-static void glCopyTexImage2D(int t, int l, int f, int x, int y, int w, int h, int b) { enc_glCopyTexImage2D(t, l, f, x, y, w, h, b); }
 
 // ---------------------------------------------------------------- objects
 enum { K_BUF, K_TEX, K_FBO, K_RBO, K_VAO, K_SMP, K_QRY, K_SHD, K_PROG };
 static uint32_t g_next[9];
-static void gen(uint32_t k, int n, uint32_t* o) { for (int i = 0; i < n; i++) { o[i] = ++g_next[k]; uint32_t* p = gl_cmd(OP_GEN, 3); p[1] = k; p[2] = o[i]; p[3] = 0; gl_commit(); } }
+static uint32_t newobj(uint32_t k, uint32_t type = 0) { uint32_t id = ++g_next[k]; uint32_t* p = gl_cmd(OP_GEN, 3); p[1] = k; p[2] = id; p[3] = type; gl_commit(); return id; }
+static void gen(uint32_t k, int n, uint32_t* o) { for (int i = 0; i < n; i++) o[i] = newobj(k); }
 static void del(uint32_t k, int n, const uint32_t* o) { for (int i = 0; i < n; i++) if (o[i]) { uint32_t* p = gl_cmd(OP_DEL, 2); p[1] = k; p[2] = o[i]; gl_commit(); } }
 static void glGenBuffers(int n, uint32_t* o) { gen(K_BUF, n, o); if (g_bufs.size() <= g_next[K_BUF]) g_bufs.resize(g_next[K_BUF] + 256); }
 static void glDeleteBuffers(int n, const uint32_t* o) { for (int i = 0; i < n; i++) if (o[i]) { free(g_bufs[o[i]].map); g_bufs[o[i]] = BufInfo(); for (auto& b : g_bound) if (b == o[i]) b = 0; } del(K_BUF, n, o); }
 #define GENDEL(N, K) static void glGen##N(int n, uint32_t* o) { gen(K, n, o); } static void glDelete##N(int n, const uint32_t* o) { del(K, n, o); }
 GENDEL(Textures, K_TEX) GENDEL(Framebuffers, K_FBO) GENDEL(Renderbuffers, K_RBO) GENDEL(VertexArrays, K_VAO) GENDEL(Samplers, K_SMP) GENDEL(Queries, K_QRY)
-static unsigned glCreateShader(int t) { uint32_t id = ++g_next[K_SHD]; uint32_t* p = gl_cmd(OP_GEN, 3); p[1] = K_SHD; p[2] = id; p[3] = t; gl_commit(); return id; }
-static unsigned glCreateProgram() { uint32_t id = ++g_next[K_PROG]; uint32_t* p = gl_cmd(OP_GEN, 3); p[1] = K_PROG; p[2] = id; p[3] = 0; gl_commit(); return id; }
+static unsigned glCreateShader(int t) { return newobj(K_SHD, t); }
+static unsigned glCreateProgram() { return newobj(K_PROG); }
 
 // ---------------------------------------------------------------- buffers
 static BufInfo& cur(int t) { return g_bufs[g_bound[slot(t)]]; }
@@ -183,7 +169,6 @@ static void glInvalidateFramebuffer(int t, int n, const uint32_t* a) { uint32_t*
 static void glDrawBuffers(int n, const uint32_t* a) { uint32_t* p = gl_cmd(OP_DRAWBUFS, 1 + n); p[1] = n; for (int i = 0; i < n; i++) p[2 + i] = a[i]; gl_commit(); }
 static void clearbuf(int kind, int b, int i, const void* v) { int n = b == GL_COLOR ? 4 : 1; uint32_t* p = gl_cmd(OP_CLEARBUF, 7); p[1] = kind; p[2] = b; p[3] = i; memcpy(p + 4, v, n * 4); gl_commit(); }
 static void glClearBufferfv(int b, int i, const float* v) { clearbuf(0, b, i, v); }
-static void glClearBufferiv(int b, int i, const int* v) { clearbuf(1, b, i, v); }
 static void glClearBufferuiv(int b, int i, const unsigned* v) { clearbuf(2, b, i, v); }
 static void glReadPixels(int x, int y, int w, int h, int f, int t, void* p) { if (g_bound[4]) { gl_sync(S_READPIX, x, y, w, h, f | 0x40000000, t, (uint32_t)(uintptr_t)p); return; } gl_sync(S_READPIX, x, y, w, h, f, t, (uint32_t)(uintptr_t)p); }
 
@@ -193,7 +178,6 @@ struct Attr { std::string name; uint32_t type, size; int loc; };
 struct Blk { std::string name; uint32_t size, binding, vs, fs; std::vector<uint32_t> idx; };
 struct Prog { bool ready = false; uint32_t linked = 0; std::string log; std::vector<Uni> u; std::vector<Attr> a; std::vector<Blk> b; std::map<std::string, int> loc; };
 static std::map<uint32_t, Prog> g_progs;
-static std::map<uint32_t, std::string> g_src;
 static void glShaderSource(unsigned s, int n, const char* const* str, const int* len) {
     std::string o; for (int i = 0; i < n; i++) o.append(str[i], len && len[i] >= 0 ? (size_t)len[i] : strlen(str[i]));
     uint32_t a[] = {s}; gl_payload(OP_SHSRC, a, 1, o.data(), o.size());
@@ -216,7 +200,6 @@ static Prog& prog(unsigned id) {
         if (u.loc >= 0) { p.loc[u.name] = u.loc; auto b = u.name.rfind("[0]"); if (b != std::string::npos && b + 3 == u.name.size()) { std::string t = u.name.substr(0, b); p.loc[t] = u.loc; for (uint32_t k = 1; k < u.size; k++) p.loc[t + "[" + std::to_string(k) + "]"] = u.loc + k; } } }
     n = w();
     for (uint32_t i = 0; i < n; i++) { Blk b; b.name = s(); b.size = w(); b.binding = w(); b.vs = w(); b.fs = w(); uint32_t k = w(); while (k--) b.idx.push_back(w()); p.b.push_back(b); }
-    if (!p.linked) crw_log("[gl] program %u failed to link: %s", id, p.log.c_str());
     return p;
 }
 static void glGetProgramiv(unsigned id, int n, int* v) {
@@ -260,7 +243,7 @@ static void glProgramBinary(unsigned, int, const void*, int) {}
 static void glGetProgramBinary(unsigned, int, int* l, unsigned* f, void*) { if (l) *l = 0; if (f) *f = 0; }
 
 // ---------------------------------------------------------------- queries
-static std::vector<std::string> g_ext; static std::string g_extAll, g_renderer = "ANGLE (WebGL)", g_vendor = "Google Inc.";
+static std::vector<std::string> g_ext; static std::string g_extAll, g_renderer = "ANGLE (WebGL)";
 static std::map<uint32_t, std::vector<int>> g_caps;
 static void caps() {
     static bool done; if (done) return; done = true;
@@ -272,7 +255,7 @@ static void caps() {
 }
 static const unsigned char* glGetString(int n) {
     caps(); const char* s = "";
-    switch (n) { case GL_VENDOR: s = g_vendor.c_str(); break; case GL_RENDERER: s = g_renderer.c_str(); break; case GL_VERSION: s = "OpenGL ES 3.0 (WebGL 2.0)"; break; case GL_SHADING_LANGUAGE_VERSION: s = "OpenGL ES GLSL ES 3.00"; break; case GL_EXTENSIONS: s = g_extAll.c_str(); break; default: return nullptr; }
+    switch (n) { case GL_VENDOR: s = "Google Inc."; break; case GL_RENDERER: s = g_renderer.c_str(); break; case GL_VERSION: s = "OpenGL ES 3.0 (WebGL 2.0)"; break; case GL_SHADING_LANGUAGE_VERSION: s = "OpenGL ES GLSL ES 3.00"; break; case GL_EXTENSIONS: s = g_extAll.c_str(); break; default: return nullptr; }
     return (const unsigned char*)s;
 }
 static const unsigned char* glGetStringi(int n, unsigned i) { caps(); return n == GL_EXTENSIONS && i < g_ext.size() ? (const unsigned char*)g_ext[i].c_str() : nullptr; }
@@ -294,9 +277,6 @@ static void glGetIntegerv(int n, int* v) {
     for (size_t i = 0; i < it->second.size(); i++) v[i] = it->second[i];
     if (it->second.empty()) *v = 0;
 }
-static void glGetFloatv(int n, float* v) { int x[16] = {0}; glGetIntegerv(n, x); *v = x[0]; }
-static void glGetInteger64v(int n, int64_t* v) { int x[16] = {0}; glGetIntegerv(n, x); *v = x[0]; }
-static void glGetBooleanv(int n, unsigned char* v) { int x[16] = {0}; glGetIntegerv(n, x); *v = x[0] != 0; }
 static unsigned glGetError() { return 0; }
 static unsigned char glIsEnabled(int) { return 0; }
 static unsigned char glIsVertexArray(unsigned v) { return v != 0; }
@@ -320,9 +300,7 @@ static unsigned glClientWaitSync(GLsync s, int, uint64_t ns) {
     uint32_t want = (uint32_t)(uintptr_t)s; bool first = true;
     for (;;) { uint32_t t = __atomic_load_n(&H.tail, __ATOMIC_ACQUIRE); if (g_stub || (int32_t)(t - want) >= 0) return first ? GL_ALREADY_SIGNALED : GL_CONDITION_SATISFIED; if (!ns) return GL_TIMEOUT_EXPIRED; kick(); first = false; if (crw_futex_wait(&H.tail, t, std::min<uint64_t>(ns, 100000000)) == 2 && ns < 100000000) return GL_TIMEOUT_EXPIRED; }
 }
-static void glWaitSync(GLsync, int, uint64_t) {}
 static void glDeleteSync(GLsync) {}
-static unsigned char glIsSync(GLsync) { return 1; }
 
 } // namespace gli
 // ---------------------------------------------------------------- EGL
@@ -334,7 +312,6 @@ EGLBoolean eglTerminate(EGLDisplay) { return 1; }
 EGLint eglGetError() { return EGL_SUCCESS; }
 const char* eglQueryString(EGLDisplay, EGLint n) { return n == EGL_VERSION ? "1.4 crossyload" : n == EGL_VENDOR ? "WebGL" : n == EGL_CLIENT_APIS ? "OpenGL_ES" : ""; }
 EGLBoolean eglChooseConfig(EGLDisplay, const EGLint*, EGLConfig* c, EGLint n, EGLint* k) { if (c && n > 0) c[0] = (EGLConfig)1; if (k) *k = 1; return 1; }
-EGLBoolean eglGetConfigs(EGLDisplay d, EGLConfig* c, EGLint n, EGLint* k) { return eglChooseConfig(d, nullptr, c, n, k); }
 EGLBoolean eglGetConfigAttrib(EGLDisplay, EGLConfig, EGLint a, EGLint* v) {
     switch (a) { case EGL_RED_SIZE: case EGL_GREEN_SIZE: case EGL_BLUE_SIZE: case EGL_ALPHA_SIZE: case EGL_STENCIL_SIZE: *v = 8; break; case EGL_BUFFER_SIZE: *v = 32; break; case EGL_DEPTH_SIZE: *v = 24; break; case EGL_SURFACE_TYPE: *v = EGL_WINDOW_BIT | EGL_PBUFFER_BIT; break; case EGL_RENDERABLE_TYPE: case EGL_CONFORMANT: *v = 0x44; break; case EGL_CONFIG_ID: case EGL_NATIVE_VISUAL_ID: *v = 1; break; case EGL_CONFIG_CAVEAT: *v = EGL_NONE; break; case EGL_COLOR_BUFFER_TYPE: *v = EGL_RGB_BUFFER; break; case EGL_MAX_SWAP_INTERVAL: *v = 1; break; default: *v = 0; } return 1; }
 EGLSurface eglCreateWindowSurface(EGLDisplay, EGLConfig, EGLNativeWindowType, const EGLint*) { return (EGLSurface)2; }
@@ -345,13 +322,9 @@ EGLBoolean eglDestroyContext(EGLDisplay, EGLContext) { return 1; }
 EGLBoolean eglMakeCurrent(EGLDisplay, EGLSurface d, EGLSurface, EGLContext c) { t_ctx = c; t_surf = d; return 1; }
 EGLContext eglGetCurrentContext() { return t_ctx; }
 EGLSurface eglGetCurrentSurface(EGLint) { return t_surf; }
-EGLDisplay eglGetCurrentDisplay() { return (EGLDisplay)1; }
 EGLBoolean eglQuerySurface(EGLDisplay, EGLSurface s, EGLint a, EGLint* v) { if (a == EGL_WIDTH) *v = s == (EGLSurface)3 ? 1 : (int)g_window.widthPx; else if (a == EGL_HEIGHT) *v = s == (EGLSurface)3 ? 1 : (int)g_window.heightPx; else *v = 0; return 1; }
-EGLBoolean eglQueryContext(EGLDisplay, EGLContext, EGLint a, EGLint* v) { *v = a == EGL_CONTEXT_CLIENT_VERSION ? 3 : a == EGL_CONFIG_ID ? 1 : 0; return 1; }
 EGLBoolean eglSurfaceAttrib(EGLDisplay, EGLSurface, EGLint, EGLint) { return 1; }
 EGLBoolean eglSwapInterval(EGLDisplay, EGLint) { return 1; }
-EGLBoolean eglBindAPI(EGLenum) { return 1; }
-EGLBoolean eglReleaseThread() { return 1; }
 EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface) {
     static uint32_t n;
     uint32_t* p = gl_cmd(gli::OP_SWAP, 1); p[1] = ++n; gl_commit(); kick();
@@ -364,16 +337,16 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name);
 #define N(x) {#x, (void*)x}
 namespace gli { static const SymbolMap& gltab() {
     static const SymbolMap t = { GL_GEN_TABLE
-        N(glBindBuffer), N(glBindBufferBase), N(glBindBufferRange), N(glBindVertexArray), N(glBindFramebuffer), N(glUseProgram), N(glActiveTexture), N(glBindTexture), N(glBindSampler), N(glBindRenderbuffer), N(glViewport), N(glScissor), N(glEnable), N(glDisable), N(glPixelStorei), N(glReadBuffer), N(glDrawElements), N(glDrawElementsInstanced), N(glRenderbufferStorage), N(glTexStorage2D), N(glTexStorage3D), N(glFramebufferTexture2D), N(glFramebufferTextureLayer), N(glFramebufferRenderbuffer), N(glCopyTexImage2D),
+        N(glBindBuffer), N(glBindBufferBase), N(glBindBufferRange), N(glBindVertexArray), N(glBindFramebuffer), N(glUseProgram), N(glActiveTexture), N(glBindTexture), N(glBindRenderbuffer), N(glViewport), N(glScissor), N(glEnable), N(glDisable), N(glPixelStorei),
         N(glGenBuffers), N(glDeleteBuffers), N(glGenTextures), N(glDeleteTextures), N(glGenFramebuffers), N(glDeleteFramebuffers), N(glGenRenderbuffers), N(glDeleteRenderbuffers), N(glGenVertexArrays), N(glDeleteVertexArrays), N(glGenSamplers), N(glDeleteSamplers), N(glGenQueries), N(glDeleteQueries), N(glCreateShader), N(glCreateProgram), N(glDeleteProgram), N(glDeleteShader), N(glBufferData), N(glBufferSubData), N(glMapBufferRange), N(glFlushMappedBufferRange), N(glUnmapBuffer),
-        N(glUniform1fv), N(glUniform2fv), N(glUniform3fv), N(glUniform4fv), N(glUniform1iv), N(glUniform2iv), N(glUniform3iv), N(glUniform4iv), N(glUniform1uiv), N(glUniform2uiv), N(glUniform3uiv), N(glUniform4uiv), N(glUniformMatrix3fv), N(glUniformMatrix4fv), N(glTexImage2D), N(glTexSubImage2D), N(glTexImage3D), N(glTexSubImage3D), N(glCompressedTexImage2D), N(glCompressedTexSubImage2D), N(glCompressedTexImage3D), N(glCompressedTexSubImage3D), N(glTexParameteriv), N(glVertexAttrib4fv), N(glInvalidateFramebuffer), N(glDrawBuffers), N(glClearBufferfv), N(glClearBufferiv), N(glClearBufferuiv), N(glReadPixels),
+        N(glUniform1fv), N(glUniform2fv), N(glUniform3fv), N(glUniform4fv), N(glUniform1iv), N(glUniform2iv), N(glUniform3iv), N(glUniform4iv), N(glUniform1uiv), N(glUniform2uiv), N(glUniform3uiv), N(glUniform4uiv), N(glUniformMatrix3fv), N(glUniformMatrix4fv), N(glTexImage2D), N(glTexSubImage2D), N(glTexImage3D), N(glTexSubImage3D), N(glCompressedTexImage2D), N(glCompressedTexSubImage2D), N(glCompressedTexImage3D), N(glCompressedTexSubImage3D), N(glTexParameteriv), N(glVertexAttrib4fv), N(glInvalidateFramebuffer), N(glDrawBuffers), N(glClearBufferfv), N(glClearBufferuiv), N(glReadPixels),
         N(glShaderSource), N(glLinkProgram), N(glBindAttribLocation), N(glGetProgramiv), N(glGetProgramInfoLog), N(glGetShaderiv), N(glGetShaderInfoLog), N(glGetShaderSource), N(glGetUniformLocation), N(glGetAttribLocation), N(glGetActiveAttrib), N(glGetActiveUniform), N(glGetUniformBlockIndex), N(glGetActiveUniformBlockName), N(glGetActiveUniformBlockiv), N(glGetActiveUniformsiv), N(glGetUniformIndices), N(glGetUniformiv), N(glProgramParameteri), N(glProgramBinary), N(glGetProgramBinary),
-        N(glGetString), N(glGetStringi), N(glGetIntegerv), N(glGetFloatv), N(glGetInteger64v), N(glGetBooleanv), N(glGetError), N(glIsEnabled), N(glIsVertexArray), N(glCheckFramebufferStatus), N(glGetInternalformativ), N(glGetShaderPrecisionFormat), N(glGetFramebufferAttachmentParameteriv), N(glGetRenderbufferParameteriv), N(glGetTexParameteriv), N(glGetVertexAttribiv), N(glGetQueryiv), N(glGetQueryObjectuiv), N(glFlush), N(glFinish), N(glFenceSync), N(glClientWaitSync), N(glWaitSync), N(glDeleteSync), N(glIsSync) };
+        N(glGetString), N(glGetStringi), N(glGetIntegerv), N(glGetError), N(glIsEnabled), N(glIsVertexArray), N(glCheckFramebufferStatus), N(glGetInternalformativ), N(glGetShaderPrecisionFormat), N(glGetFramebufferAttachmentParameteriv), N(glGetRenderbufferParameteriv), N(glGetTexParameteriv), N(glGetVertexAttribiv), N(glGetQueryiv), N(glGetQueryObjectuiv), N(glFlush), N(glFinish), N(glFenceSync), N(glClientWaitSync), N(glDeleteSync) };
     return t;
 } }
 using gli::gltab;
 static const SymbolMap& egltab() {
-    static const SymbolMap t = {N(eglGetDisplay), N(eglInitialize), N(eglTerminate), N(eglGetError), N(eglQueryString), N(eglChooseConfig), N(eglGetConfigs), N(eglGetConfigAttrib), N(eglCreateWindowSurface), N(eglCreatePbufferSurface), N(eglDestroySurface), N(eglCreateContext), N(eglDestroyContext), N(eglMakeCurrent), N(eglGetCurrentContext), N(eglGetCurrentSurface), N(eglGetCurrentDisplay), N(eglQuerySurface), N(eglQueryContext), N(eglSurfaceAttrib), N(eglSwapInterval), N(eglBindAPI), N(eglReleaseThread), N(eglSwapBuffers), N(eglGetProcAddress)};
+    static const SymbolMap t = {N(eglGetDisplay), N(eglInitialize), N(eglTerminate), N(eglGetError), N(eglQueryString), N(eglChooseConfig), N(eglGetConfigAttrib), N(eglCreateWindowSurface), N(eglCreatePbufferSurface), N(eglDestroySurface), N(eglCreateContext), N(eglDestroyContext), N(eglMakeCurrent), N(eglGetCurrentContext), N(eglGetCurrentSurface), N(eglQuerySurface), N(eglSurfaceAttrib), N(eglSwapInterval), N(eglSwapBuffers), N(eglGetProcAddress)};
     return t;
 }
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
@@ -381,7 +354,7 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
     i = egltab().find(name); if (i != egltab().end()) return (__eglMustCastToProperFunctionPointerType)i->second;
     return nullptr;
 }
-uint32_t gl_sync_count() { return H.stats[0]; }
+uint32_t gl_sync_count() { return g_syncs; }
 uint32_t gl_link_count() { return gli::g_links; }
 int64_t gl_link_ns() { return gli::g_linkNs; }
-void gl_register() { linker::load_library("libEGL.so", egltab()); linker::load_library("libGLESv2.so", gltab()); linker::load_library("libGLESv3.so", gltab()); }
+void gl_register() { linker::load_library("libEGL.so", egltab()); linker::load_library("libGLESv2.so", gltab()); }

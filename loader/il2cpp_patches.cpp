@@ -52,14 +52,13 @@ static Il2CppClass* (*il2cpp_object_get_class)(Il2CppObject*);
 static Il2CppObject* (*il2cpp_runtime_invoke)(const MethodInfo*, void*, void**, Il2CppObject**);
 static const char* (*il2cpp_method_get_name)(const MethodInfo*);
 
-enum class PatchKind { Ret, Ret0, Ret1 };
 struct ManagedPatch {
     const char* image;  // e.g. "Firebase.Crashlytics.dll"
     const char* ns;
     const char* klass;
     const char* method;
     int argc;
-    PatchKind kind;
+    bool result;
     const char* why;
 };
 
@@ -67,33 +66,31 @@ struct ManagedPatch {
 // wrappers then throw TypeInitializationException, which kills BootController's
 // startup coroutine (it logs boot stages to Crashlytics). Turn Crashlytics into no-ops.
 static const ManagedPatch kPatches[] = {
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "SetCustomKey", 2, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogException", 1, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogExceptionAsFatal", 1, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "Log", 1, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "SetUserId", 1, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "set_IsCrashlyticsCollectionEnabled", 1, PatchKind::Ret, "firebase"},
-    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "Initialize", 0, PatchKind::Ret, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "SetCustomKey", 2, false, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogException", 1, false, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "LogExceptionAsFatal", 1, false, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "set_IsCrashlyticsCollectionEnabled", 1, false, "firebase"},
+    {"Firebase.Crashlytics.dll", "Firebase.Crashlytics", "Crashlytics", "Initialize", 0, false, "firebase"},
     // Every character counts as unlocked and purchased (incl. the IAP-only modes
     // like Slippy Penguin's Slip & Slide, which can't be bought without Play billing).
-    {"Assembly-CSharp.dll", "", "Character", "IsUnlocked", 0, PatchKind::Ret1, "unlock all"},
-    {"Assembly-CSharp.dll", "", "Character", "IsPurchased", 0, PatchKind::Ret1, "unlock all"},
+    {"Assembly-CSharp.dll", "", "Character", "IsUnlocked", 0, true, "unlock all"},
+    {"Assembly-CSharp.dll", "", "Character", "IsPurchased", 0, true, "unlock all"},
     // Android-only services without a Java side throw or spam logs during boot:
     // ~600x "PurchaseType not available until store data has loaded", Tenjin NRE,
     // UnityNotificationManager JNI storm + exception, and Play Billing NRE.
-    {"Assembly-CSharp.dll", "", "Character", "GetConfiguredPurchaseType", 0, PatchKind::Ret0, "no play billing"},
-    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_Connect", 0, PatchKind::Ret, "no tenjin"},
-    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_LogEvent", 2, PatchKind::Ret, "no tenjin"},
-    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_LogPurchase", 1, PatchKind::Ret, "no tenjin"},
-    {"Assembly-CSharp.dll", "", "DeviceNotifications", "Startup", 0, PatchKind::Ret, "no android notifications"},
-    {"Assembly-CSharp.dll", "", "DeviceNotifications", "ClearLocalNotifications", 0, PatchKind::Ret, "no android notifications"},
-    {"Assembly-CSharp.dll", "", "DeviceNotifications", "SetLocalNotifications", 0, PatchKind::Ret, "no android notifications"},
-    {"Assembly-CSharp.dll", "", "DeviceNotifications", "OnApplicationPause", 1, PatchKind::Ret, "no android notifications"},
-    {"Assembly-CSharp.dll", "", "GenericBiller", "Init", 0, PatchKind::Ret, "no play billing"},
+    {"Assembly-CSharp.dll", "", "Character", "GetConfiguredPurchaseType", 0, false, "no play billing"},
+    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_Connect", 0, false, "no tenjin"},
+    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_LogEvent", 2, false, "no tenjin"},
+    {"Assembly-CSharp.dll", "", "Metrics", "Tenjin_LogPurchase", 1, false, "no tenjin"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "Startup", 0, false, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "ClearLocalNotifications", 0, false, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "SetLocalNotifications", 0, false, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "DeviceNotifications", "OnApplicationPause", 1, false, "no android notifications"},
+    {"Assembly-CSharp.dll", "", "GenericBiller", "Init", 0, false, "no play billing"},
 #ifdef CROSSY_WEB
     // No UDP in a browser: the lookup fails at once and is tried again in a new thread every frame. The clock's
     // retries and its last resort over HTTP go on without it.
-    {"Assembly-CSharp.dll", "", "CloudTime", "UpdateNetworkTimeOffset", 0, PatchKind::Ret, "no ntp"},
+    {"Assembly-CSharp.dll", "", "CloudTime", "UpdateNetworkTimeOffset", 0, false, "no ntp"},
 #endif
 };
 
@@ -107,9 +104,9 @@ static const Il2CppImage* find_image(const char* name) {
     return nullptr;
 }
 
-static bool write_code(void* at, const uint32_t* insns, size_t count) {
+static void write_code(void* at, const uint32_t* insns, size_t count) {
 #ifdef CROSSY_WEB
-    if (!crw_native) return true;
+    if (!crw_native) return;
     if (count == 2) LOGI("PATCH ret %p %d", at, insns[0] == 0xD2800020);
     if (count == 1) LOGI("PATCH insn %p %08x", at, insns[0]);
 #endif
@@ -117,22 +114,27 @@ static bool write_code(void* at, const uint32_t* insns, size_t count) {
     memcpy(at, insns, count * 4);
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(at, count * 4);
-    return true;
+}
+
+static Il2CppClass* find_class(const char* image, const char* ns, const char* klass) {
+    auto img = find_image(image);
+    return img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
+}
+
+static const MethodInfo* find_method_info(const char* image, const char* ns, const char* klass, const char* method, int argc) {
+    auto k = find_class(image, ns, klass);
+    return k ? il2cpp_class_get_method_from_name(k, method, argc) : nullptr;
 }
 
 void* il2cpp_find_method(const char* image, const char* ns, const char* klass, const char* method, int argc) {
-    auto img = find_image(image);
-    if (!img) return nullptr;
-    auto k = il2cpp_class_from_name(img, ns, klass);
-    if (!k) return nullptr;
-    auto m = il2cpp_class_get_method_from_name(k, method, argc);
+    auto m = find_method_info(image, ns, klass, method, argc);
     return m ? m->methodPointer : nullptr;
 }
 
 // ---------------------------------------------------------------- inline hooks
 // Overwrites the first 4 instructions of `target` with an absolute jump to
 // `replacement`; returns a trampoline that runs the displaced instructions and
-// jumps back (call it to invoke the original). adrp/ldr-literal are relocated;
+// jumps back (call it to invoke the original). adrp is relocated;
 // other PC-relative instructions in the prologue make the hook fail.
 static uint32_t* g_trampPool;
 static size_t g_trampUsed;
@@ -162,11 +164,6 @@ void* hook_function(void* target, void* replacement) {
             lits[nl] = (pc & ~0xFFFull) + imm;
             litFix[nl++] = n;
             code[n++] = 0x58000000 | (w & 31); // ldr xd, =lit
-        } else if ((w & 0xFF000000) == 0x58000000) { // ldr x, literal
-            int64_t off = ((int64_t)((w >> 5) & 0x7FFFF) << 45) >> 43;
-            lits[nl] = *(uint64_t*)(pc + off);
-            litFix[nl++] = n;
-            code[n++] = 0x58000000 | (w & 31);
         } else if ((w & 0x1F000000) == 0x10000000 || (w & 0x7C000000) == 0x14000000 || (w & 0xFF000010) == 0x54000000 ||
                    (w & 0x7E000000) == 0x34000000 || (w & 0x7E000000) == 0x36000000 || (w & 0x3B000000) == 0x18000000) {
             LOGW("hook_function: unsupported pc-relative instruction %08x at %p", w, (void*)pc);
@@ -207,13 +204,8 @@ static bool replace_function(void* target, void* fn) {
     uint32_t jump[4] = {0x58000050, 0xD61F0200, 0, 0};
     uint64_t f = (uint64_t)fn;
     memcpy(&jump[2], &f, 8);
-    return write_code(target, jump, 4);
-}
-
-static const MethodInfo* find_method_info(const char* image, const char* ns, const char* klass, const char* method, int argc) {
-    auto img = find_image(image);
-    auto k = img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
-    return k ? il2cpp_class_get_method_from_name(k, method, argc) : nullptr;
+    write_code(target, jump, 4);
+    return true;
 }
 
 static Il2CppObject* invoke(const MethodInfo* m, void* self, void** args) {
@@ -235,16 +227,16 @@ static std::string utf8(Il2CppString* s) {
 // ---------------------------------------------------------------- remote config
 // Replaces HipsterWhale's FirebaseRemoteConfigProvider so it is fed from
 // remote_config.cpp (REST fetch) instead of the Firebase SDK.
-std::map<std::string, std::string> remote_config_entries(int waitMs);
+std::map<std::string, std::string> remote_config_entries();
 bool remote_config_get(const std::string& key, std::string& out);
 
 static Il2CppObject* completed_task() {
     static const MethodInfo* m = find_method_info("mscorlib.dll", "System.Threading.Tasks", "Task", "get_CompletedTask", 0);
-    return m ? invoke(m, nullptr, nullptr) : nullptr;
+    return invoke(m, nullptr, nullptr);
 }
 
 static Il2CppObject* hk_rc_InitialiseAsync(char* self, const void*) {
-    auto entries = remote_config_entries(4000);
+    auto entries = remote_config_entries();
     static const MethodInfo* isForEnv = find_method_info("HWRemoteConfig.Firebase.dll", "HipsterWhale.RemoteConfig.Firebase", "FirebaseRemoteConfigUtils", "IsEntryForEnvironment", 2);
     static const MethodInfo* parseAddr = find_method_info("HWRemoteConfig.Firebase.dll", "HipsterWhale.RemoteConfig.Firebase", "FirebaseRemoteConfigUtils", "ParseAddress", 2);
     static const MethodInfo* getEnv = find_method_info("HWRemoteConfig.dll", "HipsterWhale.RemoteConfig", "RemoteConfigManager", "get_Environment", 0);
@@ -255,17 +247,16 @@ static Il2CppObject* hk_rc_InitialiseAsync(char* self, const void*) {
     Il2CppObject* list = *(Il2CppObject**)(self + 0x50); // m_Addresses
     const MethodInfo* add = list ? il2cpp_class_get_method_from_name(il2cpp_object_get_class(list), "Add", 1) : nullptr;
     int env = 0;
-    if (getEnv) if (auto boxed = invoke(getEnv, nullptr, nullptr)) env = *(int*)((char*)boxed + 0x10);
+    if (auto boxed = invoke(getEnv, nullptr, nullptr)) env = *(int*)((char*)boxed + 0x10);
     int added = 0;
     for (auto& e : entries) {
         Il2CppString* key = il2cpp_string_new(e.first.c_str());
         void* a1[] = {key, &env};
-        auto ok = isForEnv ? invoke(isForEnv, nullptr, a1) : nullptr;
-        if (!isForEnv) continue;
+        auto ok = invoke(isForEnv, nullptr, a1);
         if (!ok || !*(bool*)((char*)ok + 0x10)) continue;
         Il2CppString* addr = nullptr;
         void* a2[] = {key, &addr};
-        auto parsed = parseAddr ? invoke(parseAddr, nullptr, a2) : nullptr;
+        auto parsed = invoke(parseAddr, nullptr, a2);
         if (!parsed || !*(bool*)((char*)parsed + 0x10) || !addr) continue;
         if (add) { void* a3[] = {addr}; invoke(add, list, a3); added++; }
     }
@@ -275,10 +266,10 @@ static Il2CppObject* hk_rc_InitialiseAsync(char* self, const void*) {
     *(Il2CppObject**)(self + 0x38) = (Il2CppObject*)self; // m_Firebase: any non-null receiver for GetValue
     LOGI("remote config provider: %d addresses for env %d (%zu entries)", added, env, entries.size());
     void* p1[] = {self};
-    if (onInit) invoke(onInit, nullptr, p1);
+    invoke(onInit, nullptr, p1);
     int source = 2; // DataSource.Remote
     void* p2[] = {self, &source};
-    if (onData) invoke(onData, nullptr, p2);
+    invoke(onData, nullptr, p2);
     // Boot waits (up to 5 s) for every online provider to finish a remote update
     // attempt; nothing else reports that for us.
     if (onUnchanged) invoke(onUnchanged, nullptr, p2);
@@ -290,10 +281,7 @@ static Il2CppObject* hk_rc_TryRefreshAsync(char*, const void*) { return complete
 
 struct ConfigValueRet { Il2CppObject* data; int64_t source; };
 static ConfigValueRet hk_rc_GetValue(void*, Il2CppString* key, const void*) {
-    static Il2CppClass* byteClass = [] {
-        auto img = find_image("mscorlib.dll");
-        return img ? il2cpp_class_from_name(img, "System", "Byte") : nullptr;
-    }();
+    static Il2CppClass* byteClass = find_class("mscorlib.dll", "System", "Byte");
     std::string v;
     bool found = remote_config_get(utf8(key), v);
     Il2CppObject* arr = il2cpp_array_new(byteClass, v.size());
@@ -376,38 +364,17 @@ static void install_skip_fps_test() {
         LOGW("could not replace PerformanceTest.IsFrameRateSupported");
 }
 
-static bool (*il2cpp_gc_is_incremental)();
-static int64_t (*il2cpp_gc_get_heap_size)();
-static int64_t (*il2cpp_gc_get_used_size)();
-static int64_t (*il2cpp_gc_get_max_time_slice_ns)();
-
 // Called on the Unity main thread every frame; the game sets 60 fps itself.
 void il2cpp_tick() {
-    static const bool diag = getenv("CR_DIAG") != nullptr;
-    if (diag) {
-        static int n = 0;
-        if (n++ % 600 == 300) {
-            static auto reach = (int (*)())il2cpp_resolve_icall("UnityEngine.Application::get_internetReachability()");
-            static auto inet = (bool (*)(const void*))il2cpp_find_method("Assembly-CSharp.dll", "", "CrossyDeviceInfo", "IsInternetAvailable", 0);
-            LOGI("diag: internetReachability=%d IsInternetAvailable=%d", reach ? reach() : -1, inet ? inet(nullptr) : -1);
-        }
-    }
-    static const bool gcLog = getenv("CR_GCLOG") != nullptr;
-    if (gcLog && il2cpp_gc_get_heap_size) {
-        static int n = 0;
-        if (n++ % 240 == 0)
-            LOGI("gc: incremental=%d slice=%lldus heap=%lldMB used=%lldMB", il2cpp_gc_is_incremental(), (long long)il2cpp_gc_get_max_time_slice_ns() / 1000,
-                 (long long)il2cpp_gc_get_heap_size() >> 20, (long long)il2cpp_gc_get_used_size() >> 20);
-    }
     if (!g_targetFps || !icall_set_targetFrameRate) return;
     // Let game_thread() do all frame pacing: when targetFrameRate == refreshHz,
     // Unity's Android Choreographer pacer computes round(refreshHz/target)=1 and
     // blocks UnityMain in pthread_cond_wait on a separate, unsynchronized timer.
     // Setting targetFrameRate > 2*refreshHz makes Unity's vsync divider round to 0.
     int unityTarget = std::max(g_targetFps * 4, 1000);
-    if (!icall_get_targetFrameRate || icall_get_targetFrameRate() != unityTarget) {
+    if (icall_get_targetFrameRate() != unityTarget) {
         icall_set_targetFrameRate(unityTarget);
-        if (icall_set_vSyncCount) icall_set_vSyncCount(0);
+        icall_set_vSyncCount(0);
         LOGI("targetFrameRate -> %d (host pacing %d fps)", unityTarget, g_targetFps);
     }
 }
@@ -442,9 +409,8 @@ static void apply_desktop_tweaks() {
     *(void**)&icall_set_vSyncCount = il2cpp_resolve_icall("UnityEngine.QualitySettings::set_vSyncCount(System.Int32)");
     LOGI("icalls: set_targetFrameRate %p get %p vSync %p", (void*)icall_set_targetFrameRate, (void*)icall_get_targetFrameRate, (void*)icall_set_vSyncCount);
 
-    // The game logs hundreds of errors (e.g. "PurchaseType not available until store
-    // data has loaded", since there's no Play billing); Unity captures a managed stack
-    // trace for each, which was a big source of frame hitches. Turn traces off.
+    // Unity captures a managed stack trace for every error the game logs, which was
+    // a big source of frame hitches. Turn traces off.
     if (auto setTrace = (void (*)(int, int))il2cpp_resolve_icall("UnityEngine.Application::SetStackTraceLogType(UnityEngine.LogType,UnityEngine.StackTraceLogType)")) {
         const char* traces = getenv("CR_STACKTRACES"); // 1: script-only traces for everything
         for (int type = 0; type <= 4; type++) setTrace(type, traces ? 1 : 0);
@@ -464,8 +430,7 @@ static void apply_desktop_tweaks() {
 
 // Patch every method of a class whose name starts with one of the prefixes.
 static void patch_all_named(const char* image, const char* ns, const char* klass, std::initializer_list<const char*> prefixes) {
-    auto img = find_image(image);
-    auto k = img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
+    auto k = find_class(image, ns, klass);
     if (!k) { LOGW("il2cpp patch: class %s.%s not found", ns, klass); return; }
     void* iter = nullptr;
     int count = 0;
@@ -489,7 +454,6 @@ static void dump_methods(const char* path) {
     void* h = linker::dlopen("libil2cpp.so", 0);
     auto count = (size_t (*)(const Il2CppImage*))linker::dlsym(h, "il2cpp_image_get_class_count");
     auto get = (Il2CppClass* (*)(const Il2CppImage*, size_t))linker::dlsym(h, "il2cpp_image_get_class");
-    auto cname = (const char* (*)(Il2CppClass*))linker::dlsym(h, "il2cpp_class_get_name");
     auto ns = (const char* (*)(Il2CppClass*))linker::dlsym(h, "il2cpp_class_get_namespace");
     FILE* f = fopen(path, "w");
     if (!f || !count || !get) return;
@@ -499,7 +463,7 @@ static void dump_methods(const char* path) {
         auto img = il2cpp_assembly_get_image(assemblies[i]);
         for (size_t c = 0, m = count(img); c < m; c++) {
             Il2CppClass* k = get(img, c); void* it = nullptr;
-            while (auto me = il2cpp_class_get_methods(k, &it)) if (me->methodPointer) { fprintf(f, "%lx %s.%s::%s\n", (unsigned long)me->methodPointer, ns(k), cname(k), il2cpp_method_get_name(me)); total++; }
+            while (auto me = il2cpp_class_get_methods(k, &it)) if (me->methodPointer) { fprintf(f, "%lx %s.%s::%s\n", (unsigned long)me->methodPointer, ns(k), il2cpp_class_get_name(k), il2cpp_method_get_name(me)); total++; }
         }
     }
     fclose(f);
@@ -528,8 +492,7 @@ static int patch_calls(void* code, size_t bytes, void* callee, bool tail, uint32
 // and async state machines; overloads each get their own).
 static std::vector<void*> find_nested_methods(const char* image, const char* ns, const char* klass, const char* prefix, const char* method, int argc) {
     std::vector<void*> out;
-    auto img = find_image(image);
-    auto k = img ? il2cpp_class_from_name(img, ns, klass) : nullptr;
+    auto k = find_class(image, ns, klass);
     void* iter = nullptr;
     while (auto n = k ? il2cpp_class_get_nested_types(k, &iter) : nullptr) {
         if (strncmp(il2cpp_class_get_name(n), prefix, strlen(prefix)) != 0) continue;
@@ -657,7 +620,7 @@ static void apply_patches() {
     if (!getenv("CR_SELECTION_HIGHLIGHTS")) install_no_selection_highlights();
     // Every analytics event otherwise throws (and logs) a TypeInitializationException,
     // which costs milliseconds and caused visible hitches during play.
-    patch_all_named("Firebase.Analytics.dll", "Firebase.Analytics", "FirebaseAnalytics", {"LogEvent", "SetUserProperty", "SetUserId", "SetAnalyticsCollectionEnabled", "SetSessionTimeoutDuration", "SetConsent", "SetDefaultEventParameters", "ResetAnalyticsData", "InitiateOnDeviceConversionMeasurement"});
+    patch_all_named("Firebase.Analytics.dll", "Firebase.Analytics", "FirebaseAnalytics", {"LogEvent", "SetUserProperty", "SetUserId", "SetAnalyticsCollectionEnabled", "ResetAnalyticsData"});
     for (auto& p : kPatches) {
         void* code = il2cpp_find_method(p.image, p.ns, p.klass, p.method, p.argc);
         if (!code) {
@@ -665,14 +628,14 @@ static void apply_patches() {
             continue;
         }
         uint32_t ret[] = {0xD2800000 /* mov x0, #0 */, 0xD65F03C0 /* ret */};
-        if (p.kind == PatchKind::Ret1) ret[0] = 0xD2800020;
+        if (p.result) ret[0] = 0xD2800020;
         write_code(code, ret, 2);
-        LOGI("il2cpp patch: %s.%s::%s -> %s (%s)", p.ns, p.klass, p.method, p.kind == PatchKind::Ret ? "ret" : "ret const", p.why);
+        LOGI("il2cpp patch: %s.%s::%s -> ret %d (%s)", p.ns, p.klass, p.method, p.result, p.why);
     }
 }
 
 // ---- il2cpp_init interception
-static mcpelauncher_hook_t g_hooks[3];
+static mcpelauncher_hook_t g_hooks[2];
 
 static int hook_il2cpp_init(const char* domain) {
     auto orig = (int (*)(const char*))g_hooks[0].value;
@@ -681,18 +644,10 @@ static int hook_il2cpp_init(const char* domain) {
     apply_patches();
     return r;
 }
-static int hook_il2cpp_init_utf16(const char16_t* domain) {
-    auto orig = (int (*)(const char16_t*))g_hooks[1].value;
-    int r = orig(domain);
-    LOGI("il2cpp_init_utf16 -> %d", r);
-    apply_patches();
-    return r;
-}
 
 void il2cpp_preload() {
     g_hooks[0] = {"il2cpp_init", (void*)hook_il2cpp_init};
-    g_hooks[1] = {"il2cpp_init_utf16", (void*)hook_il2cpp_init_utf16};
-    g_hooks[2] = {nullptr, nullptr};
+    g_hooks[1] = {nullptr, nullptr};
     android_dlextinfo ext{};
     ext.flags = ANDROID_DLEXT_MCPELAUNCHER_HOOKS;
     ext.mcpelauncher_hooks = g_hooks;
@@ -705,7 +660,6 @@ void il2cpp_preload() {
     R(il2cpp_class_get_methods); R(il2cpp_method_get_name);
     R(il2cpp_string_new); R(il2cpp_string_chars); R(il2cpp_string_length); R(il2cpp_array_new);
     R(il2cpp_object_get_class); R(il2cpp_runtime_invoke);
-    R(il2cpp_gc_is_incremental); R(il2cpp_gc_get_heap_size); R(il2cpp_gc_get_used_size); R(il2cpp_gc_get_max_time_slice_ns);
 #undef R
     LOGI("libil2cpp preloaded, il2cpp_init hooked (orig %p)", g_hooks[0].value);
 }
