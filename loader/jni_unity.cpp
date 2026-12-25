@@ -148,6 +148,7 @@ void jni_start_unity() {
 bool jni_render_frame() {
     static JNIEnv* jenv = jni_env();
     static auto render = (jboolean (*)(JNIEnv*, jobject))native_of(ENV::FromJNIEnv(jenv), PA, "nativeRender");
+    LocalFrame frame;
     looper_pump();
     jni_pump_game_looper();
     il2cpp_tick();
