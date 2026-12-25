@@ -90,6 +90,11 @@ static const ManagedPatch kPatches[] = {
     {"Assembly-CSharp.dll", "", "DeviceNotifications", "SetLocalNotifications", 0, PatchKind::Ret, "no android notifications"},
     {"Assembly-CSharp.dll", "", "DeviceNotifications", "OnApplicationPause", 1, PatchKind::Ret, "no android notifications"},
     {"Assembly-CSharp.dll", "", "GenericBiller", "Init", 0, PatchKind::Ret, "no play billing"},
+#ifdef CROSSY_WEB
+    // No UDP in a browser: the lookup fails at once and is tried again in a new thread every frame. The clock's
+    // retries and its last resort over HTTP go on without it.
+    {"Assembly-CSharp.dll", "", "CloudTime", "UpdateNetworkTimeOffset", 0, PatchKind::Ret, "no ntp"},
+#endif
 };
 
 static const Il2CppImage* find_image(const char* name) {
@@ -552,6 +557,90 @@ static void remove_redundant_cleanups() {
     if (a != 1 || b != 2) LOGW("redundant cleanups: expected 1 and 2");
 }
 
+// ---- RectTransform setters
+// Twice a frame every canvas sets its unchanged anchors and pivot again. libunity's setters flush
+// the pending changes of the whole hierarchy below before they compare; whoever reads a rect flushes too.
+static unsigned (*orig_set_rect[3])(char*, const uint64_t*);
+template <int I, int OFF> static unsigned hook_set_rect(char* self, const uint64_t* v) { // v: Vector2
+    return *(uint64_t*)(self + OFF) == *v ? 0 : orig_set_rect[I](self, v);
+}
+
+static void install_rect_early_return() {
+    // not exported, so at the offsets of one libunity.so (sha256 e3cc7e30...)
+    char* base = (char*)linker::dlsym(linker::dlopen("libunity.so", 0), "JNI_OnLoad") - 0x8bc3d8;
+    struct { int at; void* hook; } setters[] = {{0x585cd0, (void*)hook_set_rect<0, 0xc8>}, {0x585d7c, (void*)hook_set_rect<1, 0xd0>}, {0x585fc0, (void*)hook_set_rect<2, 0xe8>}};
+    static const uint32_t expected[] = {0xa9bd5ffe, 0xa90157f6, 0xa9024ff4, 0xf0008b16};
+#ifdef CROSSY_WEB
+    if (crw_native) // in wasm a function's first word is its table index
+#endif
+    for (auto& s : setters) if (memcmp(base + s.at, expected, sizeof expected)) { LOGW("RectTransform setters: not the libunity.so we know"); return; }
+    for (int i = 0; i < 3; i++)
+        if (!(*(void**)&orig_set_rect[i] = hook_function(base + setters[i].at, setters[i].hook))) LOGW("could not hook the RectTransform setter at %x", setters[i].at);
+}
+
+// While timeScale is 0 (pause menu, "Revive?") UIManager broadcasts "Update" through its
+// whole hierarchy every frame, on top of the Update calls Unity makes anyway. Looking
+// for receivers in thousands of objects costs more than the rest of the frame.
+static void remove_pause_update_broadcast() {
+    if (getenv("CR_PAUSE_BROADCAST")) return;
+#ifdef CROSSY_WEB
+    if (!crw_native) return; // already applied by the translator
+#endif
+    void* broadcast = il2cpp_find_method("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "BroadcastMessage", 3);
+    int n = 0;
+    for (void* f : find_nested_methods("Assembly-CSharp.dll", "HipsterWhale.CrossyRoad", "UIManager", "<PauseUpdateHack>", "MoveNext", 0))
+        n += patch_calls(f, 0xE4, broadcast, false, 0xD503201F /* nop */);
+    if (n != 1) LOGW("pause update broadcast: patched %d calls, expected 1", n);
+}
+
+// Every restart ends with Resources.UnloadUnusedAssets, which walks all loaded objects
+// in one go just as the new run appears. The game has already unloaded what it tracks,
+// so little is left to find: do it every few restarts, or sooner if memory really grew.
+// None of the callers use the returned AsyncOperation.
+static void* (*icall_unloadUnusedAssets)();
+static int64_t (*icall_allocatedMemory)();
+static int g_unloadEvery = 10;
+static void* hook_UnloadUnusedAssets(const void*) {
+    static int skipped = -1; // the first call cleans up after booting
+    static int64_t base = 0;
+    int64_t mem = icall_allocatedMemory ? icall_allocatedMemory() : 0;
+    if (!base || mem < base) base = mem;
+    bool run = skipped < 0 || skipped + 1 >= g_unloadEvery || mem - base > 96 << 20;
+    LOGI("unload unused assets: %s, %lld MB allocated", run ? "run" : "skip", (long long)mem >> 20);
+    if (!run) { skipped++; return nullptr; }
+    skipped = 0; base = 0;
+    icall_unloadUnusedAssets();
+    return nullptr;
+}
+static void install_unload_policy() {
+    if (const char* n = getenv("CR_UNLOAD_EVERY")) g_unloadEvery = atoi(n);
+    *(void**)&icall_allocatedMemory = il2cpp_resolve_icall("UnityEngine.Profiling.Profiler::GetTotalAllocatedMemoryLong()");
+    *(void**)&icall_unloadUnusedAssets = il2cpp_resolve_icall("UnityEngine.Resources::UnloadUnusedAssets_Injected()");
+    void* m = il2cpp_find_method("UnityEngine.CoreModule.dll", "UnityEngine", "Resources", "UnloadUnusedAssets", 0);
+    if (!icall_unloadUnusedAssets || !replace_function(m, (void*)hook_UnloadUnusedAssets))
+        LOGW("could not replace Resources.UnloadUnusedAssets (%p, %p)", m, (void*)icall_unloadUnusedAssets);
+}
+
+// uGUI pushes the clip softness of every RectMask2D to all of its children every frame,
+// and each push makes the canvas look at that child again. Renderers start out with
+// hard edges, so there is nothing to push until the first mask asks for soft ones.
+static void (*orig_UpdateClipSoftness)(char*, const void*);
+static void hook_UpdateClipSoftness(char* self, const void* mi) {
+    static bool used = false;
+    if (!used) {
+        if (!*(int64_t*)(self + 0x74)) return; // RectMask2D.m_Softness (Vector2Int)
+        used = true;
+        LOGI("RectMask2D: softness in use, updating every frame again");
+    }
+    orig_UpdateClipSoftness(self, mi);
+}
+static void install_clip_softness_skip() {
+    if (getenv("CR_CLIP_SOFTNESS")) return;
+    void* m = il2cpp_find_method("UnityEngine.UI.dll", "UnityEngine.UI", "RectMask2D", "UpdateClipSoftness", 0);
+    if (!m || !(*(void**)&orig_UpdateClipSoftness = hook_function(m, (void*)hook_UpdateClipSoftness)))
+        LOGW("could not hook RectMask2D.UpdateClipSoftness (%p)", m);
+}
+
 static void apply_patches() {
 #ifdef CROSSY_WEB
     if (const char* p = getenv("CR_DUMP_METHODS")) dump_methods(p);
@@ -560,7 +649,11 @@ static void apply_patches() {
     install_remote_config();
     install_short_splash();
     install_skip_fps_test();
-    remove_redundant_cleanups();
+    remove_redundant_cleanups(); // looks for calls to UnloadUnusedAssets: before that is replaced
+    remove_pause_update_broadcast();
+    install_unload_policy();
+    install_clip_softness_skip();
+    install_rect_early_return();
     if (!getenv("CR_SELECTION_HIGHLIGHTS")) install_no_selection_highlights();
     // Every analytics event otherwise throws (and logs) a TypeInitializationException,
     // which costs milliseconds and caused visible hitches during play.

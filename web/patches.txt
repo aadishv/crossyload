@@ -8,6 +8,12 @@ jump 0x6722bfc _ZL25hook_IsFrameRateSupportedPviPKv
 insn 0x65546a8 d65f03c0
 insn 0x66d1138 d503201f
 insn 0x66d1148 d503201f
+insn 0x66fcd18 d503201f
+jump 0x8b1407c _ZL23hook_UnloadUnusedAssetsPKv
+hook 0x8ea08d4 _ZL23hook_UpdateClipSoftnessPcPKv
+hook 0x2585cd0 _ZL13hook_set_rectILi0ELi200EEjPcPKm
+hook 0x2585d7c _ZL13hook_set_rectILi1ELi208EEjPcPKm
+hook 0x2585fc0 _ZL13hook_set_rectILi2ELi232EEjPcPKm
 hook 0x676fec8 _ZL36hook_VisualsController_UpdateVisualsPcPKv
 ret 0x68caa80 0
 ret 0x68caae4 0
@@ -31,6 +37,7 @@ ret 0x656d0a0 0
 ret 0x656dc34 0
 ret 0x656d334 0
 ret 0x6588ab0 0
+ret 0x650b958 0
 cold 0x62c4c88
 cold 0x62c4e04
 cold 0x62c4c4c
