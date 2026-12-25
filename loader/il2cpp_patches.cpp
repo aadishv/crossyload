@@ -104,9 +104,9 @@ static const Il2CppImage* find_image(const char* name) {
     return nullptr;
 }
 
-static bool write_code(void* at, const uint32_t* insns, size_t count) {
+static void write_code(void* at, const uint32_t* insns, size_t count) {
 #ifdef CROSSY_WEB
-    if (!crw_native) return true;
+    if (!crw_native) return;
     if (count == 2) LOGI("PATCH ret %p %d", at, insns[0] == 0xD2800020);
     if (count == 1) LOGI("PATCH insn %p %08x", at, insns[0]);
 #endif
@@ -114,7 +114,6 @@ static bool write_code(void* at, const uint32_t* insns, size_t count) {
     memcpy(at, insns, count * 4);
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(at, count * 4);
-    return true;
 }
 
 static Il2CppClass* find_class(const char* image, const char* ns, const char* klass) {
@@ -210,7 +209,8 @@ static bool replace_function(void* target, void* fn) {
     uint32_t jump[4] = {0x58000050, 0xD61F0200, 0, 0};
     uint64_t f = (uint64_t)fn;
     memcpy(&jump[2], &f, 8);
-    return write_code(target, jump, 4);
+    write_code(target, jump, 4);
+    return true;
 }
 
 static Il2CppObject* invoke(const MethodInfo* m, void* self, void** args) {
