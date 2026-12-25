@@ -413,6 +413,7 @@ void il2cpp_set_target_fps(int fps) { g_targetFps = fps; }
 // There keyboard input only drives UI navigation, so the loader turns the key
 // into a touch gesture instead. Main thread only.
 bool game_waiting_for_tap() {
+    if (!icall_set_targetFrameRate) return false; // il2cpp is not up before the first frame
     static void* (*getInstance)(const void*);
     static bool (*isReady)(void*, const void*);
     static bool resolved = false;
