@@ -227,7 +227,7 @@ static std::string utf8(Il2CppString* s) {
 // ---------------------------------------------------------------- remote config
 // Replaces HipsterWhale's FirebaseRemoteConfigProvider so it is fed from
 // remote_config.cpp (REST fetch) instead of the Firebase SDK.
-std::map<std::string, std::string> remote_config_entries(int waitMs);
+std::map<std::string, std::string> remote_config_entries();
 bool remote_config_get(const std::string& key, std::string& out);
 
 static Il2CppObject* completed_task() {
@@ -236,7 +236,7 @@ static Il2CppObject* completed_task() {
 }
 
 static Il2CppObject* hk_rc_InitialiseAsync(char* self, const void*) {
-    auto entries = remote_config_entries(4000);
+    auto entries = remote_config_entries();
     static const MethodInfo* isForEnv = find_method_info("HWRemoteConfig.Firebase.dll", "HipsterWhale.RemoteConfig.Firebase", "FirebaseRemoteConfigUtils", "IsEntryForEnvironment", 2);
     static const MethodInfo* parseAddr = find_method_info("HWRemoteConfig.Firebase.dll", "HipsterWhale.RemoteConfig.Firebase", "FirebaseRemoteConfigUtils", "ParseAddress", 2);
     static const MethodInfo* getEnv = find_method_info("HWRemoteConfig.dll", "HipsterWhale.RemoteConfig", "RemoteConfigManager", "get_Environment", 0);

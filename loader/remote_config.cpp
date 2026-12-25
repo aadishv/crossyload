@@ -266,9 +266,9 @@ void remote_config_start() {
 }
 
 // Blocks briefly (boot waits for remote config anyway) and returns a snapshot.
-std::map<std::string, std::string> remote_config_entries(int waitMs) {
+std::map<std::string, std::string> remote_config_entries() {
     std::unique_lock<std::mutex> g(g_mutex);
-    g_cv.wait_for(g, std::chrono::milliseconds(waitMs), [] { return g_ready; });
+    g_cv.wait_for(g, std::chrono::milliseconds(4000), [] { return g_ready; });
     return g_entries;
 }
 
