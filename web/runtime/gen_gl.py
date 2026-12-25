@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generates the guest GL encoder (gl_gen.h) and the browser decoder (../www/gl_gen.js)."""
-import sys, os
+import os
 # arg kinds: i int/enum  f float ; object ids: B buffer T texture P program S shader F framebuffer R renderbuffer V vao M sampler L uniform location
 SIMPLE = """
 activeTexture i|attachShader P S|bindBuffer i B|bindBufferBase i i B|bindBufferRange i i B i i|bindFramebuffer i F|bindRenderbuffer i R|bindSampler i M|bindTexture i T|bindVertexArray V
@@ -35,5 +35,4 @@ for f in funcs:
 C.append('#define GL_GEN_TABLE \\'); C += ['    {"%s", (void*)%s}, \\' % (n, n) for n in names]; C.append('')
 d = os.path.dirname(os.path.abspath(__file__))
 open(d + '/gl_gen.h', 'w').write('\n'.join(C) + '\n')
-os.makedirs(d + '/../www', exist_ok=True)
 open(d + '/../www/gl_gen.js', 'w').write('\n'.join(J) + '\n')
