@@ -61,7 +61,7 @@ async function boot() {
     // --- initial process stack
     let sp = stackHi - 4096, s = sp + 2048; const put = t => { const b = enc.encode(t); U8.set(b, s); U8[s + b.length] = 0; const p = s; s += b.length + 1; return p; };
     const V = new BigUint64Array(mem.buffer); let k = sp >> 3; const w = v => V[k++] = BigInt(v);
-    const env = ['PATH=/system/bin', 'ANDROID_ROOT=/system', 'ANDROID_DATA=/data', 'TMPDIR=/tmp', 'TZ=' + tz(), ...(q.get('env') || '').split(',').filter(Boolean), ...(q.get('latency') ? ['CR_LATENCY=1'] : []), ...(q.get('ui') ? ['CR_UI_SCALE=' + q.get('ui')] : [])];
+    const env = ['PATH=/system/bin', 'ANDROID_ROOT=/system', 'ANDROID_DATA=/data', 'TMPDIR=/tmp', 'TZ=' + tz(), ...(q.get('env') || '').split(',').filter(Boolean), ...(q.get('latency') ? ['CR_LATENCY=1'] : []), ...(q.get('ui') ? ['CR_UI_SCALE=' + q.get('ui')] : []), 'CR_LANG=' + lang(navigator.language)];
     w(1); w(put('crossyload')); w(0); env.forEach(e => w(put(e))); w(0);
     const rnd = s; crypto.getRandomValues(new Uint8Array(16)).forEach(b => U8[s++] = b);
     for (const [a, v] of [[3, meta.phdr], [4, 56], [5, meta.phnum], [6, 4096], [7, 0], [9, meta.start], [11, 10123], [12, 10123], [13, 10123], [14, 10123], [16, 3], [17, 100], [23, 0], [25, rnd], [26, 0], [0, 0]]) { w(a); w(v); }
@@ -145,6 +145,12 @@ async function share({ data, text }) {
     try { if (navigator.share) return await navigator.share(what); } catch (e) { if (e.name === 'AbortError') return; }
     if (file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
     else if (text) await navigator.clipboard.writeText(text).catch(() => {});
+}
+function lang(tag) { // as Java's Locale.toString(), whose Indonesian is "in"; Unity knows Chinese scripts by country only
+    try {
+        const l = new Intl.Locale(tag).maximize(), c = l.language === 'zh' ? l.script === 'Hant' ? 'TW' : 'CN' : l.region;
+        return `${l.language === 'id' ? 'in' : l.language}_${c || 'US'}`;
+    } catch { return 'en_US'; }
 }
 function tz() { // POSIX TZ string for the current offset (no DST rules)
     const o = new Date().getTimezoneOffset(), a = Math.abs(o); return `LCL${o < 0 ? '-' : ''}${a / 60 | 0}:${String(a % 60).padStart(2, '0')}`;

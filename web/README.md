@@ -13,7 +13,8 @@ other browsers are untested). Arrow keys or WASD, or tap and swipe. Saves live i
 where the browser refuses it, the game starts empty and keeps nothing.
 
 URL options: `?fps`, `?dpr=1` (render scale cap, default 2), `?ui=0.7` (UI scale), `?net=0` (no remote config),
-`?gldebug` (check every GL call, slow), `?softetc` (force software ETC2), `?env=CR_PERF=1` (frame cost log).
+`?gldebug` (check every GL call, slow), `?softetc` (force software ETC2), `?env=CR_PERF=1` (frame cost log),
+`?env=CR_LANG=fr_FR` (first visit in another language than the browser's).
 
 `web/deploy.sh` uploads the three large files to S3 (`BUCKET`, needs public `GetObject` and CORS for the site) under
 content-hashed keys and deploys the page to Vercel, e.g. `web/deploy.sh --prod`. `SKIP_PACK=1` reuses the last compression.

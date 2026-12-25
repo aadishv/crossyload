@@ -678,12 +678,14 @@ static void define_services(ENV* env) {
     dm->HookInstanceGetterFunction(env, "heightPixels", [](Object*) -> jint { return g_window.heightPx; });
 
     // Locale
+    static const std::string locale = [] { const char* l = getenv("CR_LANG"); return std::string(l && strchr(l, '_') ? l : "en_US"); }(); // as Locale.toString()
+    static const std::string lang = locale.substr(0, locale.find('_')), country = locale.substr(lang.size() + 1);
     auto loc = env->GetClass("java/util/Locale");
     loc->Hook(env, "getDefault", [](ENV* env, Class*) { return mk(env, "java/util/Locale"); });
-    loc->HookInstanceFunction(env, "getLanguage", [](ENV*, Object*) { return jstr("en"); });
-    loc->HookInstanceFunction(env, "getCountry", [](ENV*, Object*) { return jstr("US"); });
-    loc->HookInstanceFunction(env, "toLanguageTag", [](ENV*, Object*) { return jstr("en-US"); });
-    loc->HookInstanceFunction(env, "toString", [](ENV*, Object*) { return jstr("en_US"); });
+    loc->HookInstanceFunction(env, "getLanguage", [](ENV*, Object*) { return jstr(lang); });
+    loc->HookInstanceFunction(env, "getCountry", [](ENV*, Object*) { return jstr(country); });
+    loc->HookInstanceFunction(env, "toLanguageTag", [](ENV*, Object*) { return jstr("en-US"); }); // .NET's culture: the game saves numbers as text in it, so it must never change
+    loc->HookInstanceFunction(env, "toString", [](ENV*, Object*) { return jstr(locale); });
     loc->HookInstanceFunction(env, "getDisplayLanguage", [](ENV*, Object*) { return jstr("English"); });
     loc->HookInstanceFunction(env, "getISO3Language", [](ENV*, Object*) { return jstr("eng"); });
     loc->HookInstanceFunction(env, "getISO3Country", [](ENV*, Object*) { return jstr("USA"); });
