@@ -36,3 +36,4 @@ if [ ! -f game/angle/libGLESv2.dylib ]; then
     cp "$(dirname "$src")/libEGL.dylib" "$(dirname "$src")/libGLESv2.dylib" game/angle/
 fi
 rm -rf "$tmp"
+stat -f '%N %z %m' crossyroad/*.apk > game/.prepared # done, for these APKs (package.sh compares)
