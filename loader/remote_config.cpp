@@ -42,21 +42,20 @@ std::map<std::string, std::string> g_entries;
 
 #ifdef CROSSY_WEB
 }
-bool web_http_post(const std::string& url, const std::string& body, const std::vector<std::string>& headers, std::string& out);
+bool http_post(const std::string& url, const std::string& body, const std::string& header, std::string& out);
 namespace {
-bool http_post(const std::string& url, const std::string& body, const std::vector<std::string>& headers, std::string& out) { return web_http_post(url, body, headers, out); }
 #else
 size_t curl_write(char* p, size_t s, size_t n, void* ud) {
     ((std::string*)ud)->append(p, s * n);
     return s * n;
 }
 
-bool http_post(const std::string& url, const std::string& body, const std::vector<std::string>& headers, std::string& out) {
+bool http_post(const std::string& url, const std::string& body, const std::string& header, std::string& out) {
     CURL* c = curl_easy_init();
     if (!c) return false;
     curl_slist* h = nullptr;
     h = curl_slist_append(h, "Content-Type: application/json");
-    for (auto& x : headers) h = curl_slist_append(h, x.c_str());
+    h = curl_slist_append(h, header.c_str());
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
     curl_easy_setopt(c, CURLOPT_POSTFIELDS, body.c_str());
@@ -230,7 +229,7 @@ void fetch_thread() {
     std::string body = std::string("{\"fid\":\"") + fid + "\",\"appId\":\"" + kAppId + "\",\"authVersion\":\"FIS_v2\",\"sdkVersion\":\"a:18.0.0\"}";
     std::string token;
     if (http_post(std::string("https://firebaseinstallations.googleapis.com/v1/projects/") + kProjectId + "/installations", body,
-                  {std::string("x-goog-api-key: ") + kApiKey}, inst)) {
+                  "x-goog-api-key: " + kApiKey, inst)) {
         auto p = inst.find("\"token\"");
         if (p != std::string::npos) {
             Json j{inst};
@@ -244,7 +243,7 @@ void fetch_thread() {
                       "\"appVersion\":\"7.16.0\",\"appBuild\":\"267560\",\"packageName\":\"com.yodo1.crossyroad\",\"sdkVersion\":\"22.1.0\",\"analyticsUserProperties\":{}}";
     std::map<std::string, std::string> e;
     if (http_post(std::string("https://firebaseremoteconfig.googleapis.com/v1/projects/") + kProjectNumber + "/namespaces/firebase:fetch?key=" + kApiKey,
-                  req, {"X-Goog-Firebase-Installations-Auth: " + token}, fetched) &&
+                  req, "X-Goog-Firebase-Installations-Auth: " + token, fetched) &&
         parse_entries(fetched, e)) {
         std::ofstream(cache + ".tmp", std::ios::binary) << fetched;
         rename((cache + ".tmp").c_str(), cache.c_str());
