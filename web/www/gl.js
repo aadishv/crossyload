@@ -78,7 +78,6 @@ function sync(p) {
         case 6: { let v = null; try { v = gl.getInternalformatParameter(I32[a], I32[a + 1], gl.SAMPLES); } catch { } gl.getError(); v = v ? [...v] : []; I32[rep] = v.length; v.forEach((x, i) => I32[rep + 1 + i] = x); break; }
         case 7: { const n = I32[a + 2], tmp = new Uint8Array(n), lb = logical(I32[a]); if (lb && !lb.type) { if (lb.pend) tmp.set(lb.pend.data.subarray(I32[a + 1], I32[a + 1] + n)); } else gl.getBufferSubData(up(I32[a]), I32[a + 1], tmp); U8.set(tmp, U32[a + 3]); break; }
         case 8: break;
-        case 9: I32[R] = gl.getError(); break;
     }
     Atomics.store(I32, H + 3, seq); Atomics.notify(I32, H + 3);
 }
