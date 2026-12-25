@@ -45,29 +45,8 @@ async function boot() {
         U8.fill(0, at, o);
     }
     const wl = await fetch('data/warm.bin').then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
-    const apk = await into(U8, big('base.apk'), .5, .3, n => alloc(n + 16));
-    status('Compiling', .85);
-    const module = await modP; say(`[host] module compiled at ${(performance.now() - T | 0)} ms`);
-    // --- guest memory: files at the top, then main stack, then heap
-    const files = [['/game/apk/base.apk', apk], ...(conf && q.get('net') !== '0' ? [['/game/firebase.conf', new Uint8Array(conf)]] : []), ...saved];
-    const enc = new TextEncoder(), tab = alloc(files.length * 16 + 4096);
-    files.forEach(([name, data], i) => { const inMem = Array.isArray(data), p = inMem ? data[0] : alloc(data.length + 16), nm = enc.encode(name), np = alloc(nm.length + 1); if (!inMem) U8.set(data, p); U8.set(nm, np); U32.set([np, nm.length, p, inMem ? data[1] : data.length], (tab >>> 2) + i * 4); });
-    let warmAt = 0, warmN = 0; if (wl && !q.has('nowarm')) { warmN = wl.byteLength >> 2; warmAt = alloc(wl.byteLength); U8.set(new Uint8Array(wl), warmAt); }
-    const stackLo = meta.heapStart, stackHi = stackLo + (8 << 20), B = BOOT >> 2;
-    const cv = $('c'); let ratio, dpr;
-    const size = () => (ratio = devicePixelRatio, dpr = Math.min(ratio || 1, +(q.get('dpr') || 2)), [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1]);
-    let [W, H] = size(); cv.width = W; cv.height = H;
-    U32.set([stackHi, top, tab, files.length, W, H], B); F32[B + 6] = dpr; F32[B + 7] = crw.hz = await refresh; new Int32Array(mem.buffer)[B + 14] = -new Date().getTimezoneOffset();
-    // --- initial process stack
-    let sp = stackHi - 4096, s = sp + 2048; const put = t => { const b = enc.encode(t); U8.set(b, s); U8[s + b.length] = 0; const p = s; s += b.length + 1; return p; };
-    const V = new BigUint64Array(mem.buffer); let k = sp >> 3; const w = v => V[k++] = BigInt(v);
-    const env = ['PATH=/system/bin', 'ANDROID_ROOT=/system', 'ANDROID_DATA=/data', 'TMPDIR=/tmp', 'TZ=' + tz(), ...(q.get('env') || '').split(',').filter(Boolean), ...(q.get('latency') ? ['CR_LATENCY=1'] : []), ...(q.get('ui') ? ['CR_UI_SCALE=' + q.get('ui')] : []), 'CR_LANG=' + lang(navigator.language)];
-    w(1); w(put('crossyload')); w(0); env.forEach(e => w(put(e))); w(0);
-    const rnd = s; crypto.getRandomValues(new Uint8Array(16)).forEach(b => U8[s++] = b);
-    for (const [a, v] of [[3, meta.phdr], [4, 56], [5, meta.phnum], [6, 4096], [7, 0], [9, meta.start], [11, 10123], [12, 10123], [13, 10123], [14, 10123], [16, 3], [17, 100], [23, 0], [25, rnd], [26, 0], [0, 0]]) { w(a); w(v); }
-
-    // --- workers
-    const t0 = performance.timeOrigin, idle = [], waiting = []; let count = 0, glw = null;
+    // --- workers: up as soon as the module is, so that functions compile while base.apk still downloads
+    const t0 = performance.timeOrigin, idle = [], waiting = []; let count = 0, glw = null, module;
     const I32 = new Int32Array(mem.buffer);
     crw.mem = mem; crw.threads = () => count; crw.idle = () => idle.length;
     const mk = () => {
@@ -88,11 +67,36 @@ async function boot() {
         t.postMessage({ t: 'init', module, mem, t0 }); return t;
     };
     const start = (t, rec) => rec.main || rec.t === 'warm' ? t.postMessage(rec) : t.postMessage({ t: 'run', rec, entry: U32[B + 11] });
-    if (!q.has('stop')) waiting.push({ t: 'main', main: true, start: meta.start, sp });
+    let warmAt = 0, warmN = 0; if (wl && !q.has('nowarm')) { warmN = wl.byteLength >> 2; warmAt = alloc(wl.byteLength); U8.set(new Uint8Array(wl), warmAt); }
     // warm-up in small interleaved slices so that all cores make progress in order of first use
-    let warming = 0; if (warmN) { const W = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)), SL = 512, jobs = []; for (let i = 0; i < warmN; i += SL) jobs.push([warmAt + i * 4, Math.min(SL, warmN - i)]);
-        warming = jobs.length; let running = 0; const next = () => { while (running < W && jobs.length) { const [ptr, n] = jobs.shift(); running++; const rec = { t: 'warm', ptr, n }; idle.length ? start(idle.pop(), rec) : waiting.push(rec); } }; crw.warmNext = () => { running--; next(); }; next(); }
-    for (let i = 0; i < +(q.get('w') || 12); i++) mk(); if (q.has('stop')) return;
+    let warming = 0; const ready = modP.then(m => {
+        module = m; say(`[host] module compiled at ${(performance.now() - T | 0)} ms`);
+        if (warmN) { const W = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)), SL = 512, jobs = []; for (let i = 0; i < warmN; i += SL) jobs.push([warmAt + i * 4, Math.min(SL, warmN - i)]);
+            warming = jobs.length; let running = 0; const next = () => { while (running < W && jobs.length) { const [ptr, n] = jobs.shift(); running++; const rec = { t: 'warm', ptr, n }; idle.length ? start(idle.pop(), rec) : waiting.push(rec); } }; crw.warmNext = () => { running--; next(); }; next(); }
+        for (let i = 0; i < +(q.get('w') || 12); i++) mk();
+    });
+    const apk = await into(U8, big('base.apk'), .5, .3, n => alloc(n + 16));
+    status('Compiling', .85);
+    await ready;
+    // --- guest memory: files at the top, then main stack, then heap
+    const files = [['/game/apk/base.apk', apk], ...(conf && q.get('net') !== '0' ? [['/game/firebase.conf', new Uint8Array(conf)]] : []), ...saved];
+    const enc = new TextEncoder(), tab = alloc(files.length * 16 + 4096);
+    files.forEach(([name, data], i) => { const inMem = Array.isArray(data), p = inMem ? data[0] : alloc(data.length + 16), nm = enc.encode(name), np = alloc(nm.length + 1); if (!inMem) U8.set(data, p); U8.set(nm, np); U32.set([np, nm.length, p, inMem ? data[1] : data.length], (tab >>> 2) + i * 4); });
+    const stackLo = meta.heapStart, stackHi = stackLo + (8 << 20), B = BOOT >> 2;
+    const cv = $('c'); let ratio, dpr;
+    const size = () => (ratio = devicePixelRatio, dpr = Math.min(ratio || 1, +(q.get('dpr') || 2)), [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1]);
+    let [W, H] = size(); cv.width = W; cv.height = H;
+    U32.set([stackHi, top, tab, files.length, W, H], B); F32[B + 6] = dpr; F32[B + 7] = crw.hz = await refresh; new Int32Array(mem.buffer)[B + 14] = -new Date().getTimezoneOffset();
+    // --- initial process stack
+    let sp = stackHi - 4096, s = sp + 2048; const put = t => { const b = enc.encode(t); U8.set(b, s); U8[s + b.length] = 0; const p = s; s += b.length + 1; return p; };
+    const V = new BigUint64Array(mem.buffer); let k = sp >> 3; const w = v => V[k++] = BigInt(v);
+    const env = ['PATH=/system/bin', 'ANDROID_ROOT=/system', 'ANDROID_DATA=/data', 'TMPDIR=/tmp', 'TZ=' + tz(), ...(q.get('env') || '').split(',').filter(Boolean), ...(q.get('latency') ? ['CR_LATENCY=1'] : []), ...(q.get('ui') ? ['CR_UI_SCALE=' + q.get('ui')] : []), 'CR_LANG=' + lang(navigator.language)];
+    w(1); w(put('crossyload')); w(0); env.forEach(e => w(put(e))); w(0);
+    const rnd = s; crypto.getRandomValues(new Uint8Array(16)).forEach(b => U8[s++] = b);
+    for (const [a, v] of [[3, meta.phdr], [4, 56], [5, meta.phnum], [6, 4096], [7, 0], [9, meta.start], [11, 10123], [12, 10123], [13, 10123], [14, 10123], [16, 3], [17, 100], [23, 0], [25, rnd], [26, 0], [0, 0]]) { w(a); w(v); }
+
+    if (q.has('stop')) return;
+    const main = { t: 'main', main: true, start: meta.start, sp }; idle.length ? start(idle.pop(), main) : waiting.unshift(main); // ahead of the warm-up
     status('Starting', 1);
     while (!U32[B + 12]) await new Promise(r => setTimeout(r, 5));
     glw = new Worker('gl.js', { type: 'module', name: 'gl' });
