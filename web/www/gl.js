@@ -152,8 +152,7 @@ function exec(op, p, n) {
         case 8: {
             const [sub, dim, t, lvl, fmt, x, y, z, ww, h, d, pbo, off] = I32.subarray(p + 1, p + 14), bytes = I32[p + 14], ptr = U32[p + 15];
             if (softEtc && isEtc(fmt)) {
-                const px = decodeEtc(fmt, ww, h, U8.subarray(ptr, ptr + bytes)); // one layer per upload
-                if (dim === 2) { if (sub) gl.texSubImage2D(t, lvl, x, y, ww, h, gl.RGBA, gl.UNSIGNED_BYTE, px); else gl.texImage2D(t, lvl, storeFmt(fmt), ww, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+                if (dim === 2) { const px = decodeEtc(fmt, ww, h, U8.subarray(ptr, ptr + bytes)); if (sub) gl.texSubImage2D(t, lvl, x, y, ww, h, gl.RGBA, gl.UNSIGNED_BYTE, px); else gl.texImage2D(t, lvl, storeFmt(fmt), ww, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, px); }
                 else { const n = bytes / d, all = new Uint8Array(ww * h * 4 * d); for (let i = 0; i < d; i++) all.set(decodeEtc(fmt, ww, h, U8.subarray(ptr + i * n, ptr + (i + 1) * n)), i * ww * h * 4); if (sub) gl.texSubImage3D(t, lvl, x, y, z, ww, h, d, gl.RGBA, gl.UNSIGNED_BYTE, all); else gl.texImage3D(t, lvl, storeFmt(fmt), ww, h, d, 0, gl.RGBA, gl.UNSIGNED_BYTE, all); }
                 return;
             }
