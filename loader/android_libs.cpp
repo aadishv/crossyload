@@ -28,7 +28,6 @@ struct ALooper {
     std::mutex mtx;
     std::vector<FdEntry> fds;
     int wakePipe[2];
-    std::atomic<int> refs{1};
     ALooper() {
         pipe(wakePipe);
         fcntl(wakePipe[0], F_SETFL, O_NONBLOCK);
@@ -43,8 +42,8 @@ static ALooper* ALooper_prepare(int) {
     if (!t_looper) t_looper = new ALooper();
     return t_looper;
 }
-static void ALooper_acquire(ALooper* l) { l->refs++; }
-static void ALooper_release(ALooper* l) { l->refs--; }
+static void ALooper_acquire(ALooper*) {}
+static void ALooper_release(ALooper*) {}
 static void ALooper_wake(ALooper* l) { char c = 1; write(l->wakePipe[1], &c, 1); }
 
 static int ALooper_addFd(ALooper* l, int fd, int ident, int events, ALooper_callbackFunc cb, void* data) {
