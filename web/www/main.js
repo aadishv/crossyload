@@ -16,7 +16,7 @@ const saved = !db ? [] : await new Promise((ok, no) => { const o = [], r = store
 
 const seen = !db ? [] : await new Promise(ok => { const r = db.transaction('shaders').objectStore('shaders').getAll(); r.onsuccess = () => ok(r.result); r.onerror = () => ok([]); }).catch(() => []);
 // programs to prelink: those recorded in this browser plus an optional list next to the build (web/test/shaders.sh)
-const shaders = [...new Map([...await fetch('data/shaders.json').then(r => r.ok ? r.json() : []).catch(() => []), ...seen].map(x => [JSON.stringify(x), x])).values()];
+let shaders = seen; const listed = fetch('data/shaders.json').then(r => r.ok ? r.json() : []).catch(() => []).then(a => { shaders = [...new Map([...a, ...seen].map(x => [JSON.stringify(x), x])).values()]; });
 crw.shaders = () => JSON.stringify(shaders);
 // stream a file straight into guest memory: place(size) returns the destination address
 async function into(U8, { url, size }, part, base, place) {
@@ -37,14 +37,14 @@ async function boot() {
     const big = f => meta.files?.[f] || { url: 'data/' + f }; // web/deploy.sh hosts the large files elsewhere
     const mem = new WebAssembly.Memory({ initial: meta.pages, maximum: meta.pages, shared: true }), U8 = new Uint8Array(mem.buffer), U32 = new Uint32Array(mem.buffer), F32 = new Float32Array(mem.buffer);
     const modP = WebAssembly.compileStreaming(fetch(big('game.wasm').url));
-    const conf = await fetch('data/firebase.conf').then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
+    const small = f => fetch('data/' + f).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null), confP = small('firebase.conf'), warmP = small('warm.bin');
     let top = meta.pages * 65536; const alloc = n => top = Math.floor((top - n) / 4096) * 4096;
     { // memory image: parked in the (still unused) heap area, then copied to its segments
         const [at] = await into(U8, big('image.bin'), .3, 0, () => 0x20000000), v = new DataView(mem.buffer), n = v.getUint32(at, true); let o = at + 4 + n * 8;
         for (let i = 0; i < n; i++) { const a = v.getUint32(at + 4 + i * 8, true), s = v.getUint32(at + 8 + i * 8, true); U8.copyWithin(a, o, o + s); o += s; }
         U8.fill(0, at, o);
     }
-    const wl = await fetch('data/warm.bin').then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
+    const wl = await warmP;
     // --- workers: up as soon as the module is, so that functions compile while base.apk still downloads
     const t0 = performance.timeOrigin, idle = [], waiting = []; let count = 0, glw = null, module;
     const I32 = new Int32Array(mem.buffer);
@@ -79,7 +79,7 @@ async function boot() {
     status('Compiling', .85);
     await ready;
     // --- guest memory: files at the top, then main stack, then heap
-    const files = [['/game/apk/base.apk', apk], ...(conf && q.get('net') !== '0' ? [['/game/firebase.conf', new Uint8Array(conf)]] : []), ...saved];
+    const conf = await confP, files = [['/game/apk/base.apk', apk], ...(conf && q.get('net') !== '0' ? [['/game/firebase.conf', new Uint8Array(conf)]] : []), ...saved];
     const enc = new TextEncoder(), tab = alloc(files.length * 16 + 4096);
     files.forEach(([name, data], i) => { const inMem = Array.isArray(data), p = inMem ? data[0] : alloc(data.length + 16), nm = enc.encode(name), np = alloc(nm.length + 1); if (!inMem) U8.set(data, p); U8.set(nm, np); U32.set([np, nm.length, p, inMem ? data[1] : data.length], (tab >>> 2) + i * 4); });
     const stackLo = meta.heapStart, stackHi = stackLo + (8 << 20), B = BOOT >> 2;
@@ -99,6 +99,7 @@ async function boot() {
     const main = { t: 'main', main: true, start: meta.start, sp }; idle.length ? start(idle.pop(), main) : waiting.unshift(main); // ahead of the warm-up
     status('Starting', 1);
     while (!U32[B + 12]) await new Promise(r => setTimeout(r, 5));
+    await listed;
     glw = new Worker('gl.js', { type: 'module', name: 'gl' });
     const off = cv.transferControlToOffscreen(); let stats = null;
     glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db?.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
