@@ -14,13 +14,11 @@
 static constexpr uint32_t RW = 1u << 21; // ring words (8 MB)
 static constexpr uint32_t REPLY = 1u << 18;
 static struct {
-    volatile uint32_t head, tail, asleep, replySeq, swaps, size, ring, reply; // 0..7
-    volatile uint32_t ret[8];                                                 // 8..15
-    volatile uint32_t stats[16];
+    volatile uint32_t head, tail, asleep, replySeq, swaps, size, ring, reply, ret; // words 0..8, read by gl.js
 } H __attribute__((aligned(64)));
 static uint32_t g_ringMem[RW] __attribute__((aligned(4096)));
 static uint32_t g_reply[REPLY / 4];
-static uint32_t g_pos, g_len, g_seq;
+static uint32_t g_pos, g_len, g_seq, g_syncs;
 static bool g_stub;
 uint32_t* gl_ring_info() { H.size = RW; H.ring = (uint32_t)(uintptr_t)g_ringMem; H.reply = (uint32_t)(uintptr_t)g_reply; return (uint32_t*)&H; }
 void gl_native_stub() { g_stub = true; gl_ring_info(); }
@@ -53,11 +51,11 @@ enum { OP_GEN = 1, OP_DEL, OP_BUFDATA, OP_BUFSUB, OP_UNIFORM, OP_SHSRC, OP_TEXIM
 enum { S_CAPS = 1, S_GETI, S_REFLECT, S_FBSTATUS, S_READPIX, S_INTFMT, S_GETBUF, S_FINISH };
 
 static uint32_t gl_sync(uint32_t what, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0, uint32_t d = 0, uint32_t e = 0, uint32_t f = 0, uint32_t g = 0) {
-    if (g_stub) { H.ret[0] = what == S_FBSTATUS ? GL_FRAMEBUFFER_COMPLETE : 0; memset(g_reply, 0, 64); if (what == S_REFLECT) g_reply[0] = 1; return H.ret[0]; }
+    if (g_stub) { H.ret = what == S_FBSTATUS ? GL_FRAMEBUFFER_COMPLETE : 0; memset(g_reply, 0, 64); if (what == S_REFLECT) g_reply[0] = 1; return H.ret; }
     uint32_t s = ++g_seq;
     uint32_t* p = gl_cmd(OP_SYNC, 9); p[1] = what; p[2] = s; p[3] = a; p[4] = b; p[5] = c; p[6] = d; p[7] = e; p[8] = f; p[9] = g; gl_commit(); kick();
-    H.stats[0]++;
-    for (;;) { uint32_t r = __atomic_load_n(&H.replySeq, __ATOMIC_ACQUIRE); if (r == s) return H.ret[0]; crw_futex_wait(&H.replySeq, r, 100000000); }
+    g_syncs++;
+    for (;;) { uint32_t r = __atomic_load_n(&H.replySeq, __ATOMIC_ACQUIRE); if (r == s) return H.ret; crw_futex_wait(&H.replySeq, r, 100000000); }
 }
 // payload commands: small data travels in the ring, big data is read in place while we wait
 static void gl_payload(uint32_t op, const uint32_t* a, uint32_t n, const void* data, uint32_t bytes) {
@@ -356,7 +354,7 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
     i = egltab().find(name); if (i != egltab().end()) return (__eglMustCastToProperFunctionPointerType)i->second;
     return nullptr;
 }
-uint32_t gl_sync_count() { return H.stats[0]; }
+uint32_t gl_sync_count() { return g_syncs; }
 uint32_t gl_link_count() { return gli::g_links; }
 int64_t gl_link_ns() { return gli::g_linkNs; }
 void gl_register() { linker::load_library("libEGL.so", egltab()); linker::load_library("libGLESv2.so", gltab()); }
