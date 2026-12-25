@@ -26,8 +26,6 @@ typedef unsigned int EGLenum;
 typedef intptr_t EGLAttrib;
 
 #define EGL_NONE 0x3038
-#define EGL_RECORDABLE_ANDROID 0x3142
-#define EGL_FRAMEBUFFER_TARGET_ANDROID 0x3147
 #define EGL_PLATFORM_ANGLE_ANGLE 0x3202
 #define EGL_PLATFORM_ANGLE_TYPE_ANGLE 0x3203
 #define EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE 0x3489
@@ -38,7 +36,6 @@ static void* (*r_eglGetProcAddress)(const char*);
 static EGLDisplay (*r_eglGetPlatformDisplay)(EGLenum, void*, const EGLAttrib*);
 static EGLDisplay (*r_eglGetPlatformDisplayEXT)(EGLenum, void*, const EGLint*);
 static EGLSurface (*r_eglCreateWindowSurface)(EGLDisplay, EGLConfig, void*, const EGLint*);
-static EGLBoolean (*r_eglChooseConfig)(EGLDisplay, const EGLint*, EGLConfig*, EGLint, EGLint*);
 static EGLContext (*r_eglCreateContext)(EGLDisplay, EGLConfig, EGLContext, const EGLint*);
 static EGLBoolean (*r_eglMakeCurrent)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
 static EGLBoolean (*r_eglDestroyContext)(EGLDisplay, EGLContext);
@@ -117,44 +114,15 @@ static EGLDisplay w_eglGetDisplay(void* native) {
     return g_display;
 }
 
-static std::vector<EGLint> filter_attribs(const EGLint* attribs, const char* what) {
-    std::vector<EGLint> out;
-    if (attribs) {
-        for (int i = 0; attribs[i] != EGL_NONE; i += 2) {
-            if (attribs[i] == EGL_RECORDABLE_ANDROID || attribs[i] == EGL_FRAMEBUFFER_TARGET_ANDROID) continue;
-            out.push_back(attribs[i]);
-            out.push_back(attribs[i + 1]);
-        }
-    }
-    out.push_back(EGL_NONE);
-    std::string s;
-    for (size_t i = 0; i + 1 < out.size(); i += 2) {
-        char b[32];
-        snprintf(b, sizeof b, "%x=%d ", out[i], out[i + 1]);
-        s += b;
-    }
-    LOGI("%s attribs: %s", what, s.c_str());
-    return out;
-}
-
-static EGLBoolean w_eglChooseConfig(EGLDisplay d, const EGLint* attribs, EGLConfig* configs, EGLint size, EGLint* num) {
-    auto a = filter_attribs(attribs, "eglChooseConfig");
-    EGLBoolean r = r_eglChooseConfig(d, a.data(), configs, size, num);
-    LOGI("eglChooseConfig -> %u, %d configs", r, num ? *num : -1);
-    return r;
-}
-
 static EGLSurface w_eglCreateWindowSurface(EGLDisplay d, EGLConfig c, void* win, const EGLint* attribs) {
-    auto a = filter_attribs(attribs, "eglCreateWindowSurface");
-    EGLSurface s = r_eglCreateWindowSurface(d, c, g_window.metalLayer, a.data());
+    EGLSurface s = r_eglCreateWindowSurface(d, c, g_window.metalLayer, attribs);
     LOGI("eglCreateWindowSurface(%p) -> %p err=%x", win, s, r_eglGetError());
     if (s) r_eglSwapInterval(d, 0);
     return s;
 }
 
 static EGLContext w_eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext share, const EGLint* attribs) {
-    auto a = filter_attribs(attribs, "eglCreateContext");
-    EGLContext ctx = r_eglCreateContext(d, c, share, a.data());
+    EGLContext ctx = r_eglCreateContext(d, c, share, attribs);
     LOGI("eglCreateContext -> %p err=%x", ctx, ctx ? 0x3000 : r_eglGetError());
     if (ctx && !g_contextConfig) g_contextConfig = c;
     return ctx;
@@ -386,7 +354,7 @@ void egl_gles_register(const std::string& angleDir) {
 
 #define R(lib, name) *(void**)&r_##name = dlsym(lib, #name)
     R(g_egl, eglGetProcAddress); R(g_egl, eglGetPlatformDisplay); R(g_egl, eglGetPlatformDisplayEXT);
-    R(g_egl, eglCreateWindowSurface); R(g_egl, eglChooseConfig); R(g_egl, eglCreateContext); R(g_egl, eglGetError);
+    R(g_egl, eglCreateWindowSurface); R(g_egl, eglCreateContext); R(g_egl, eglGetError);
     R(g_egl, eglMakeCurrent); R(g_egl, eglDestroyContext); R(g_egl, eglReleaseThread);
     R(g_egl, eglSwapBuffers); R(g_egl, eglQuerySurface); R(g_egl, eglSwapInterval);
     R(g_gles, glCreateProgram); R(g_gles, glDeleteProgram);
@@ -407,7 +375,6 @@ void egl_gles_register(const std::string& angleDir) {
 
     g_eglWrappers = {
         {"eglGetDisplay", (void*)w_eglGetDisplay},
-        {"eglChooseConfig", (void*)w_eglChooseConfig},
         {"eglCreateWindowSurface", (void*)w_eglCreateWindowSurface},
         {"eglCreateContext", (void*)w_eglCreateContext},
         {"eglGetProcAddress", (void*)w_eglGetProcAddress},
