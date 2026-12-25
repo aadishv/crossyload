@@ -101,14 +101,15 @@ static void glPixelStorei(int n, int v) {
 // ---------------------------------------------------------------- objects
 enum { K_BUF, K_TEX, K_FBO, K_RBO, K_VAO, K_SMP, K_QRY, K_SHD, K_PROG };
 static uint32_t g_next[9];
-static void gen(uint32_t k, int n, uint32_t* o) { for (int i = 0; i < n; i++) { o[i] = ++g_next[k]; uint32_t* p = gl_cmd(OP_GEN, 3); p[1] = k; p[2] = o[i]; p[3] = 0; gl_commit(); } }
+static uint32_t newobj(uint32_t k, uint32_t type = 0) { uint32_t id = ++g_next[k]; uint32_t* p = gl_cmd(OP_GEN, 3); p[1] = k; p[2] = id; p[3] = type; gl_commit(); return id; }
+static void gen(uint32_t k, int n, uint32_t* o) { for (int i = 0; i < n; i++) o[i] = newobj(k); }
 static void del(uint32_t k, int n, const uint32_t* o) { for (int i = 0; i < n; i++) if (o[i]) { uint32_t* p = gl_cmd(OP_DEL, 2); p[1] = k; p[2] = o[i]; gl_commit(); } }
 static void glGenBuffers(int n, uint32_t* o) { gen(K_BUF, n, o); if (g_bufs.size() <= g_next[K_BUF]) g_bufs.resize(g_next[K_BUF] + 256); }
 static void glDeleteBuffers(int n, const uint32_t* o) { for (int i = 0; i < n; i++) if (o[i]) { free(g_bufs[o[i]].map); g_bufs[o[i]] = BufInfo(); for (auto& b : g_bound) if (b == o[i]) b = 0; } del(K_BUF, n, o); }
 #define GENDEL(N, K) static void glGen##N(int n, uint32_t* o) { gen(K, n, o); } static void glDelete##N(int n, const uint32_t* o) { del(K, n, o); }
 GENDEL(Textures, K_TEX) GENDEL(Framebuffers, K_FBO) GENDEL(Renderbuffers, K_RBO) GENDEL(VertexArrays, K_VAO) GENDEL(Samplers, K_SMP) GENDEL(Queries, K_QRY)
-static unsigned glCreateShader(int t) { uint32_t id = ++g_next[K_SHD]; uint32_t* p = gl_cmd(OP_GEN, 3); p[1] = K_SHD; p[2] = id; p[3] = t; gl_commit(); return id; }
-static unsigned glCreateProgram() { uint32_t id = ++g_next[K_PROG]; uint32_t* p = gl_cmd(OP_GEN, 3); p[1] = K_PROG; p[2] = id; p[3] = 0; gl_commit(); return id; }
+static unsigned glCreateShader(int t) { return newobj(K_SHD, t); }
+static unsigned glCreateProgram() { return newobj(K_PROG); }
 
 // ---------------------------------------------------------------- buffers
 static BufInfo& cur(int t) { return g_bufs[g_bound[slot(t)]]; }
