@@ -14,7 +14,6 @@
 #include <random>
 #include <sstream>
 #include <thread>
-#include <sys/stat.h>
 
 namespace {
 

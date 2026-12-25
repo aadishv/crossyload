@@ -1,7 +1,6 @@
 #include "zip.h"
 #include <zlib.h>
 #include <cstdio>
-#include <cstring>
 #include <set>
 
 static uint16_t u16(const uint8_t* p) { return p[0] | (p[1] << 8); }
