@@ -1,5 +1,5 @@
 // One guest thread per worker. The compiled module and the memory are shared; registers live in this instance's globals.
-let traced = 0, X, mem, I32, U8, t0, inst;
+let traced = 0, X, mem, I32, U8, t0;
 const EXIT = { exit: true };
 const N = BigInt, dec = new TextDecoder();
 const post = (t, m) => self.postMessage({ t, m });
@@ -41,11 +41,10 @@ self.onmessage = e => {
     const d = e.data;
     if (d.t === 'init') {
         mem = d.mem; t0 = d.t0; I32 = new Int32Array(mem.buffer); U8 = new Uint8Array(mem.buffer);
-        const s = performance.now();
-        Error.stackTraceLimit = 40; inst = new WebAssembly.Instance(d.module, { e: { mem, hcall, unimpl } }); X = inst.exports;
-        post('ready', performance.now() - s);
+        Error.stackTraceLimit = 40; X = new WebAssembly.Instance(d.module, { e: { mem, hcall, unimpl } }).exports;
+        post('ready');
     } else if (d.t === 'warm') { // compile functions ahead of their first use (they return at once for sp == 0)
-        const s = performance.now(); run(() => X.warm(d.ptr, d.n), 'warm-up'); post('warmed', performance.now() - s); post('idle');
+        run(() => X.warm(d.ptr, d.n), 'warm-up'); post('warmed'); post('idle');
     } else if (d.t === 'main') {
         run(() => X.invoke(d.start, d.sp, 0n, 0n, 0n, 0n), 'main thread');
     } else if (d.t === 'run') {

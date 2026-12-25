@@ -86,7 +86,7 @@ async function boot() {
         t.onmessage = ({ data: { t: k, m, ...d } }) => {
             switch (k) {
                 case 'log': say(m); break;
-                case 'ready': crw.inst = m; case 'idle': waiting.length ? start(t, waiting.shift()) : idle.push(t); break;
+                case 'ready': case 'idle': waiting.length ? start(t, waiting.shift()) : idle.push(t); break;
                 case 'spawn': idle.length ? start(idle.pop(), m) : (waiting.push(m), mk()); break;
                 case 'warmed': crw.warmNext(); if (--warming === 0) say(`[host] ${warmN} functions compiled ahead at ${(performance.now() - T | 0)} ms`); break;
                 case 'crash': fail(m); break;
