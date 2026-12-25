@@ -218,7 +218,7 @@ function drain() {
     Atomics.store(I32, H + 1, tail); Atomics.notify(I32, H + 1);
     return false;
 }
-const chan = new MessageChannel(); let wake = null; chan.port1.onmessage = () => { const r = wake; wake = null; r && r(); };
+const chan = new MessageChannel(); let wake = null; chan.port1.onmessage = () => { const r = wake; wake = null; r(); };
 const nextTask = () => new Promise(r => { wake = r; chan.port2.postMessage(0); });
 async function loop() {
     for (;;) {

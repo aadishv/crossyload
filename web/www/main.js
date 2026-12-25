@@ -140,8 +140,8 @@ async function boot() {
         const err = await new Promise(ok => { glw.onmessage = () => ok(null); glw.onerror = ok; }); if (!err) break;
         glw.terminate(); if (err.message || !await again('gl.js', n)) return; // window.onerror shows real exceptions
     }
-    const off = cv.transferControlToOffscreen(); let stats = null;
-    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'lost') gone(); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db?.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
+    const off = cv.transferControlToOffscreen(); let stats;
+    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'lost') gone(); else if (data.t === 'stats') stats(data.m); else if (data.t === 'shader') db?.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot(data); };
     glw.postMessage({ t: 'init', canvas: off, mem, hdr: U32[B + 12], debug: q.has('gldebug'), softEtc: q.has('softetc'), shaders }, [off]);
     crw.stats = () => new Promise(r => { stats = r; glw.postMessage({ t: 'stats' }); });
     crw.dump = (n = 1) => new Promise(r => { crw.ondump = r; glw.postMessage({ t: 'dump', n }); });
