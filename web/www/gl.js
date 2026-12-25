@@ -11,7 +11,7 @@ const DELETE = ['deleteBuffer', 'deleteTexture', 'deleteFramebuffer', 'deleteRen
 const post = (t, m) => self.postMessage({ t, m });
 const dec = new TextDecoder();
 const str = (p, n) => dec.decode(U8.slice(p, p + n));
-export const stats = { cmds: 0, draws: 0, frames: 0, ms: 0, syncs: 0, warmHits: 0, warmMiss: 0 };
+const stats = { cmds: 0, frames: 0, ms: 0, syncs: 0, warmHits: 0, warmMiss: 0 };
 
 function arr(type, p, bytes) { // typed view over shared memory for an upload of `type`
     switch (type) {
