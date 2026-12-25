@@ -147,8 +147,8 @@ int main(int argc, char** argv) {
         timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); int64_t now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
         slot += ticks * period; int64_t err = now - slot;
         slot = err > 2 * period || err < -2 * period ? now : slot + err / 64;
-        if (b->hidden) { if (!wasHidden) jni_save_prefs(); wasHidden = true; continue; } // the tab may never come back
-        wasHidden = false;
+        if (bool h = b->hidden; h != wasHidden) { wasHidden = h; jni_set_paused(h); if (h) jni_save_prefs(); } // the tab may never come back
+        if (wasHidden) continue;
         choreographer_tick(slot);
         pump_input();
         scripted_input(nframes);

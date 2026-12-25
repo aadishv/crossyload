@@ -145,6 +145,20 @@ void jni_start_unity() {
     LOGI("resumed");
 }
 
+void jni_set_paused(bool paused) {
+    JNIEnv* jenv = jni_env();
+    LocalFrame frame;
+    ENV* env = ENV::FromJNIEnv(jenv);
+    auto focus = (void (*)(JNIEnv*, jobject, jboolean))native_of(env, PA, "nativeFocusChanged");
+    if (paused) {
+        focus(jenv, r_player, false);
+        ((jboolean (*)(JNIEnv*, jobject))native_of(env, PA, "nativePause"))(jenv, r_player);
+    } else {
+        ((void (*)(JNIEnv*, jobject))native_of(env, PA, "nativeResume"))(jenv, r_player);
+        focus(jenv, r_player, true);
+    }
+}
+
 bool jni_render_frame() {
     static JNIEnv* jenv = jni_env();
     static auto render = (jboolean (*)(JNIEnv*, jobject))native_of(ENV::FromJNIEnv(jenv), PA, "nativeRender");

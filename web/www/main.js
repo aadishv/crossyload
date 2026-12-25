@@ -115,7 +115,7 @@ async function boot() {
     const tick = () => { { const f = I32[G + 4], n = performance.now(); if (f !== lf) { if (lt) ft.push((n - lt) / Math.max(1, f - lf)); lf = f; lt = n; } } Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); if (devicePixelRatio !== ratio) fit(); requestAnimationFrame(tick); }; // a new ratio alone does not resize the element, and its media query is not always told
     requestAnimationFrame(tick);
     setInterval(() => { const n = performance.now(), f = I32[G + 4]; crw.fps = (f - prev) * 1000 / (n - last); prev = f; last = n; crw.frames = f; if (q.has('fps')) $('f').textContent = crw.fps.toFixed(0) + ' fps'; if (f > 2) $('s').style.display = 'none'; }, 1000);
-    document.addEventListener('visibilitychange', () => { I32[B + 16] = document.hidden ? 1 : 0; Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); /* no frames come while hidden, but the runtime saves then */ if (ac) document.hidden ? ac.suspend() : ac.resume(); });
+    document.addEventListener('visibilitychange', () => { I32[B + 16] = document.hidden ? 1 : 0; Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); /* no frames come while hidden, but the runtime pauses the game and saves then */ if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 
     // --- input
     const push = (type, a, x, y) => { const h = I32[B + 9], p = B + 30 + (h & 255) * 4; I32[p] = type; I32[p + 1] = a; F32[p + 2] = x; F32[p + 3] = y; Atomics.store(I32, B + 9, h + 1); };
