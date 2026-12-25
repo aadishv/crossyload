@@ -44,6 +44,23 @@ index e2e44cd..0b92b01 100644
      std::shared_ptr<Field> next;
      if (ccl != cur->fields.end()) {
          next = *ccl;
+diff --git a/src/jnivm/internal/findclass.cpp b/src/jnivm/internal/findclass.cpp
+index dd71499..bc2a1e4 100644
+--- a/src/jnivm/internal/findclass.cpp
++++ b/src/jnivm/internal/findclass.cpp
+@@ -2,9 +2,12 @@
+ #include <jnivm/env.h>
+ #include <jnivm/jnitypes.h>
+ #include <cstring>
++#include <mutex>
+ #include "log.h"
+ 
+ std::shared_ptr<jnivm::Class> jnivm::InternalFindClass(ENV *env, const char *name, bool returnZero, bool trace) {
++	static std::mutex mtx; // not VM::mtx, which FindClass and GetClass<T> hold when they come here
++	std::lock_guard<std::mutex> lock(mtx);
+ 	auto prefix = name;
+ 	auto && nenv = *env;
+ 	auto && vm = nenv.GetVM();
 diff --git a/src/jnivm/internal/method.cpp b/src/jnivm/internal/method.cpp
 index a9fe678..f1e8085 100644
 --- a/src/jnivm/internal/method.cpp

@@ -18,8 +18,12 @@ deps() {
     if [ ! -d deps/libjnivm ]; then
         rm -rf deps/libjnivm.tmp; git clone -q https://github.com/ChristopherHX/libjnivm deps/libjnivm.tmp
         git -C deps/libjnivm.tmp checkout -q f24b98c198fcc5c59a68d1efadd3f5791eb01c2e
-        git -C deps/libjnivm.tmp apply < patches/libjnivm.patch
         mv deps/libjnivm.tmp deps/libjnivm
+    fi
+    if ! cmp -s patches/libjnivm.patch deps/libjnivm/.git/crossyload.patch; then # new clone, or our patch has changed
+        git -C deps/libjnivm checkout -q -- .
+        git -C deps/libjnivm apply < patches/libjnivm.patch
+        cp patches/libjnivm.patch deps/libjnivm/.git/crossyload.patch
     fi
 }
 locked deps deps

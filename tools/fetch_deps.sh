@@ -18,7 +18,9 @@ clone epoll-shim https://github.com/minecraft-linux/epoll-shim 88650b21c97a6fffd
 clone osx-elf-header https://github.com/minecraft-linux/osx-elf-header c08b775e59f84f6dec0afc143cac70d1b454116c
 clone minecraft-imported-symbols https://github.com/minecraft-linux/minecraft-imported-symbols 05e670dd609195a9bb3f150aaf1a065b84787316
 clone mcpelauncher-mac-bin https://github.com/minecraft-linux/mcpelauncher-mac-bin 24794e34aaf11130022e915d0986e6116877cac4
-if git -C deps/libjnivm apply --check ../../patches/libjnivm.patch 2>/dev/null; then
-    git -C deps/libjnivm apply ../../patches/libjnivm.patch
+if ! cmp -s patches/libjnivm.patch deps/libjnivm/.git/crossyload.patch; then # new clone, or our patch has changed
+    git -C deps/libjnivm checkout -q -- .
+    git -C deps/libjnivm apply < patches/libjnivm.patch
+    cp patches/libjnivm.patch deps/libjnivm/.git/crossyload.patch
 fi
 echo "deps ready"
