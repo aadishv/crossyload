@@ -191,8 +191,7 @@ struct JKeyEvent : Object {
 };
 
 // CR_LATENCY=1: report how long input waits between the OS event and Unity
-// consuming it (first accessor call inside nativeInjectEvent) and the end of
-// the frame that processed it.
+// consuming it (first accessor call inside nativeInjectEvent).
 
 static void note_consumed(uint64_t hostNs, const char* what) {
     if (!g_latency) return;
