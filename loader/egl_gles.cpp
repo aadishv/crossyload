@@ -180,8 +180,6 @@ static void write_bmp(const char* path, int w, int h, const uint8_t* rgba) {
 // Metal compiler cache before the title screen renders.
 static void start_shader_prewarm() {
     if (getenv("CR_NO_SHADER_PREWARM")) return;
-    if (!g_display || !g_contextConfig || !r_eglCreateContext || !r_eglMakeCurrent || !r_eglDestroyContext ||
-        !r_glCreateProgram || !r_glDeleteProgram || !r_glProgramBinary || !r_glGetProgramiv) return;
     std::thread([] {
         pthread_setname_np("shader-prewarm");
         pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
@@ -247,7 +245,7 @@ static void start_shader_prewarm() {
                 }
                 r_eglMakeCurrent(g_display, nullptr, nullptr, nullptr);
                 r_eglDestroyContext(g_display, ctx);
-                if (r_eglReleaseThread) r_eglReleaseThread();
+                r_eglReleaseThread();
             });
         }
         for (auto& t : workers) t.join();
