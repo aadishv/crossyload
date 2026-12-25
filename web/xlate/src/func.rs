@@ -24,7 +24,6 @@ pub trait Prog: Sync {
     fn noret(&self, f: u32) -> bool;
     /// small straight-line leaf that can be expanded at its call sites: (body start, end, tail target)
     fn inline(&self, a: u64) -> Option<(u64, u64, Option<u64>)>;
-    fn cold_callee(&self, a: u64) -> bool; // one-time initialisation helpers
     fn wasm_index(&self, f: u32) -> u32;
     fn syscall_fn(&self) -> Option<u32>;
     fn poll_fn(&self) -> Option<u32>;
@@ -46,9 +45,9 @@ struct Blk { s: u64, e: u64, kind: Kind, term: Term, succ: Vec<usize>, pred: Vec
 #[derive(Clone, Copy)]
 struct Ins { a0: u32, a1: u32, side: bool, dead: bool, call: u64 /* pc of a call, for exception edges */ }
 
-pub struct Out { pub code: Vec<u8>, pub insum: u64, pub rlocal: u64, pub callees: Vec<u32>, pub rall: bool, pub kset: Vec<u64>, pub stats: Stats, pub badpc: Vec<(u64, u32)>, pub missing: Vec<u64>, pub ranges: Vec<(u64, u64)>, pub returns: bool, pub hints: Vec<(u32, u8)> }
+pub struct Out { pub code: Vec<u8>, pub insum: u64, pub rlocal: u64, pub callees: Vec<u32>, pub rall: bool, pub kset: Vec<u64>, pub stats: Stats, pub badpc: Vec<(u64, u32)>, pub missing: Vec<u64>, pub ranges: Vec<(u64, u64)>, pub returns: bool }
 
-pub struct Fc<'a, P: Prog> { p: &'a P, pub b: B, blks: Vec<Blk>, ins: Vec<Ins>, callees: Vec<u32>, rall: bool, svcs: Vec<usize>, st: Stats, badpc: Vec<(u64, u32)>, capture: std::collections::HashMap<u64, u32>, caplocal: std::collections::HashMap<u64, u32>, missing: Vec<u64>, saves: std::collections::HashMap<u64, (u8, Vec<(u8, i32)>)>, fr: Fr, bfr: Vec<Fr>, popped: std::collections::HashSet<u64>, esp: u32, pub noslot: u32, cs: u32, curcall: u64, lastsite: i32, cold: Vec<bool>, hints: Vec<(u32, u8)>, pub ninl: u32 }
+pub struct Fc<'a, P: Prog> { p: &'a P, pub b: B, blks: Vec<Blk>, ins: Vec<Ins>, callees: Vec<u32>, rall: bool, svcs: Vec<usize>, st: Stats, badpc: Vec<(u64, u32)>, capture: std::collections::HashMap<u64, u32>, caplocal: std::collections::HashMap<u64, u32>, missing: Vec<u64>, saves: std::collections::HashMap<u64, (u8, Vec<(u8, i32)>)>, fr: Fr, bfr: Vec<Fr>, popped: std::collections::HashSet<u64>, esp: u32, pub noslot: u32, cs: u32, curcall: u64, lastsite: i32, pub ninl: u32 }
 
 pub const T_FN: u32 = 0; // type index of (i32,i64*4)->i64
 pub const F_HCALL: u32 = 0; // imported function indices
@@ -58,7 +57,7 @@ pub const POP_LOCKS: u32 = 0x19000; // guest address of 64 locks, 64 bytes apart
 
 impl<'a, P: Prog> Fc<'a, P> {
     pub fn new(p: &'a P, helper_base: u32) -> Self {
-        Fc { p, b: B::new(helper_base), blks: vec![], ins: vec![], callees: vec![], rall: false, svcs: vec![], st: Stats::default(), badpc: vec![], capture: Default::default(), caplocal: Default::default(), missing: vec![], saves: Default::default(), fr: Fr { sp: 0, fp: UNK, slot: [NONE; 11] }, bfr: vec![], popped: Default::default(), esp: 0, noslot: 0, cs: 0, curcall: 0, lastsite: -1, cold: vec![], hints: vec![], ninl: 0 }
+        Fc { p, b: B::new(helper_base), blks: vec![], ins: vec![], callees: vec![], rall: false, svcs: vec![], st: Stats::default(), badpc: vec![], capture: Default::default(), caplocal: Default::default(), missing: vec![], saves: Default::default(), fr: Fr { sp: 0, fp: UNK, slot: [NONE; 11] }, bfr: vec![], popped: Default::default(), esp: 0, noslot: 0, cs: 0, curcall: 0, lastsite: -1, ninl: 0 }
     }
 
     // ---------------------------------------------------------------- jump tables
@@ -543,9 +542,9 @@ impl<'a, P: Prog> Fc<'a, P> {
                 c.extend_from_slice(&[LGET, 2, I32_WRAP, LGET, 3, I32_WRAP]);
                 if f.special == Special::MemCpy { c.extend_from_slice(&[0xfc, 10, 0, 0]) } else { c.extend_from_slice(&[0xfc, 11, 0]) }
                 c.extend_from_slice(&[LGET, 1, END]);
-                return Out { code: c, insum: 7, rlocal: 0, callees: vec![], rall: false, kset: vec![], stats: self.st, badpc: vec![], missing: vec![], ranges: vec![(f.start, f.end)], returns: !matches!(f.special, Special::Throw), hints: vec![] };
+                return Out { code: c, insum: 7, rlocal: 0, callees: vec![], rall: false, kset: vec![], stats: self.st, badpc: vec![], missing: vec![], ranges: vec![(f.start, f.end)], returns: !matches!(f.special, Special::Throw) };
             }
-            Special::Throw => return Out { code: vec![0, LGET, 1, 0x41, 1, THROW, 0, END], insum: 1, rlocal: 0, callees: vec![], rall: false, kset: vec![], stats: self.st, badpc: vec![], missing: vec![], ranges: vec![(f.start, f.end)], returns: !matches!(f.special, Special::Throw), hints: vec![] },
+            Special::Throw => return Out { code: vec![0, LGET, 1, 0x41, 1, THROW, 0, END], insum: 1, rlocal: 0, callees: vec![], rall: false, kset: vec![], stats: self.st, badpc: vec![], missing: vec![], ranges: vec![(f.start, f.end)], returns: !matches!(f.special, Special::Throw) },
             _ => {}
         }
         self.b.test = f.special == Special::Test;
@@ -655,7 +654,7 @@ impl<'a, P: Prog> Fc<'a, P> {
         let insum = (elive | passthru) & M_IN_ALL;
         let rlocal = 0;
         if elive & !M_IN_ALL != 0 { self.st.oddin += 1 }
-        let mut out = Out { code: vec![], insum, rlocal, callees: self.callees.clone(), rall: self.rall, kset: std::mem::take(&mut self.b.kset), stats: self.st, badpc: self.badpc.clone(), missing: std::mem::take(&mut self.missing), ranges: self.blks.iter().filter(|b| b.kind == Kind::Code).map(|b| (b.s, b.e)).collect(), returns: f.special == Special::Test || self.blks.iter().any(|b| match b.term { Term::Ret | Term::TailBr(_) => f.special != Special::JumpOut, Term::TailB(t) => !self.nr(t), _ => false }), hints: vec![] };
+        let mut out = Out { code: vec![], insum, rlocal, callees: self.callees.clone(), rall: self.rall, kset: std::mem::take(&mut self.b.kset), stats: self.st, badpc: self.badpc.clone(), missing: std::mem::take(&mut self.missing), ranges: self.blks.iter().filter(|b| b.kind == Kind::Code).map(|b| (b.s, b.e)).collect(), returns: f.special == Special::Test || self.blks.iter().any(|b| match b.term { Term::Ret | Term::TailBr(_) => f.special != Special::JumpOut, Term::TailB(t) => !self.nr(t), _ => false }) };
         if !emit { return out }
         const NN: u32 = u32::MAX;
         let mut uf: Vec<u32> = vec![];
@@ -724,10 +723,6 @@ impl<'a, P: Prog> Fc<'a, P> {
         if f.poll { if let Some(g) = self.p.poll_fn() { // args stay in locals; globals must survive so the handler saves them itself
             self.b.ic(PEND_ADDR); self.b.mem(I32_LOAD, 0); self.b.oo(&[IF, 0x40]); self.b.gsp(); for i in 0..4 { self.b.lget(1 + i) } self.b.o(CALL); let wi = self.p.wasm_index(g); self.b.u(wi as u64); self.b.o(DROP); self.b.o(END); } }
         if f.trace { self.b.ic(99); self.b.gsp(); for i in 0..4 { self.b.lget(1 + i) } self.b.o(CALL); self.b.u(F_HCALL as u64); self.b.o(DROP); }
-        self.hints.clear();
-        self.cold = vec![false; nb];
-        for i in 0..nb { let b = &self.blks[i]; self.cold[i] = b.kind == Kind::PadStub || matches!(b.term, Term::NoRet | Term::Trap) || b.kind == Kind::Code && { let mut pc = b.s; let mut c = false; while pc < b.e { if let Flow::Bl(t) = flow(self.p.word(pc), pc) { if self.p.cold_callee(self.p.resolve(t)) { c = true } } pc += 4 } c } }
-        loop { let mut ch = false; for i in 0..nb { let b = &self.blks[i]; if !self.cold[i] && b.kind == Kind::Code && !b.succ.is_empty() && b.succ.iter().all(|s| self.cold[*s] && *s != i && matches!(self.blks[*s].term, Term::NoRet | Term::Trap)) { self.cold[i] = true; ch = true } } if !ch { break } }
         let red = self.structured(f, &rpo);
         if !red { self.st.irreducible += 1; self.dispatch(f, &rpo) }
         self.b.o(UNREACHABLE); self.b.o(END);
@@ -737,7 +732,6 @@ impl<'a, P: Prog> Fc<'a, P> {
         for &t in &self.b.ltypes { match runs.last_mut() { Some(r) if r.1 == t => r.0 += 1, _ => runs.push((1, t)) } }
         uleb(&mut c, runs.len() as u64);
         for (n, t) in runs { uleb(&mut c, n as u64); c.push(t) }
-        let hl = c.len() as u32; out.hints = self.hints.iter().map(|h| (h.0 + hl, h.1)).collect();
         c.extend_from_slice(&self.b.code);
         out.code = c;
         out
@@ -831,8 +825,6 @@ impl<'a, P: Prog> Fc<'a, P> {
         }
         self.b.lget(tpc); self.b.lget(tsp); self.b.o(THROW); self.b.u(0);
     }
-    /// hint for the branch instruction about to be emitted: is `taken` / `other` cold?
-    fn hint(&mut self, taken: usize, other: usize) { let (a, b) = (self.cold[taken], self.cold[other]); if a != b { self.hints.push((self.b.code.len() as u32, !a as u8)) } }
     fn tree(&mut self, x: usize, f: &FuncIn, cx: &mut Cx, sel: Option<u32>) {
         let kids = cx.kids[x].clone();
         if cx.lh[x] { self.b.oo(&[LOOP, 0x40]); cx.st.push(Lab::Loop(x)) }
@@ -849,9 +841,9 @@ impl<'a, P: Prog> Fc<'a, P> {
                 Term::Cond(_, pc, t, n) => {
                     if t == usize::MAX { self.b.oo(&[IF, 0x40]); self.bad(pc); self.b.o(UNREACHABLE); self.b.o(END); self.goto(x, n, f, cx) }
                     else if t == n { self.b.o(DROP); self.goto(x, t, f, cx) }
-                    else if cx.is_br(x, t) { let d = cx.depth(t, cx.back(x, t)); self.hint(t, n); self.b.o(BR_IF); self.b.u(d as u64); self.goto(x, n, f, cx) }
-                    else if cx.is_br(x, n) { let d = cx.depth(n, cx.back(x, n)); self.b.o(I32_EQZ); self.hint(n, t); self.b.o(BR_IF); self.b.u(d as u64); self.goto(x, t, f, cx) }
-                    else { self.hint(t, n); self.b.oo(&[IF, 0x40]); cx.st.push(Lab::Other); self.tree(t, f, cx, None); cx.st.pop(); self.b.o(END); self.tree(n, f, cx, None) }
+                    else if cx.is_br(x, t) { let d = cx.depth(t, cx.back(x, t)); self.b.o(BR_IF); self.b.u(d as u64); self.goto(x, n, f, cx) }
+                    else if cx.is_br(x, n) { let d = cx.depth(n, cx.back(x, n)); self.b.o(I32_EQZ); self.b.o(BR_IF); self.b.u(d as u64); self.goto(x, t, f, cx) }
+                    else { self.b.oo(&[IF, 0x40]); cx.st.push(Lab::Other); self.tree(t, f, cx, None); cx.st.pop(); self.b.o(END); self.tree(n, f, cx, None) }
                 }
                 Term::Switch(_, ts, lpc, _) => {
                     let l = self.caplocal[&lpc];

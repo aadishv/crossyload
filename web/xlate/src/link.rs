@@ -8,7 +8,7 @@ use crate::wasm::{op::*, *};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct World { mem: Mem, funcs: Vec<FuncIn>, at: HashMap<u64, u32>, ins: Vec<u64>, rs: Vec<u64>, setjmp: HashSet<u32>, sys: Option<u32>, poll: Option<u32>, eh: Option<u32>, nr: Vec<bool>, inl: HashMap<u64, (u64, u64, Option<u64>)>, cold: HashSet<u64>, plt: HashMap<u64, u64> }
+struct World { mem: Mem, funcs: Vec<FuncIn>, at: HashMap<u64, u32>, ins: Vec<u64>, rs: Vec<u64>, setjmp: HashSet<u32>, sys: Option<u32>, poll: Option<u32>, eh: Option<u32>, nr: Vec<bool>, inl: HashMap<u64, (u64, u64, Option<u64>)>, plt: HashMap<u64, u64> }
 impl Prog for World {
     fn word(&self, a: u64) -> u32 { self.mem.r32(a) }
     fn read(&self, a: u64, n: usize) -> &[u8] { self.mem.b.get(a as usize..a as usize + n).unwrap_or(&[]) }
@@ -19,7 +19,6 @@ impl Prog for World {
     fn is_setjmp(&self, f: u32) -> bool { self.setjmp.contains(&f) }
     fn noret(&self, f: u32) -> bool { self.nr.get(f as usize).copied().unwrap_or(false) }
     fn inline(&self, a: u64) -> Option<(u64, u64, Option<u64>)> { self.inl.get(&a).copied() }
-    fn cold_callee(&self, a: u64) -> bool { self.cold.contains(&a) }
     fn wasm_index(&self, f: u32) -> u32 { module::NIMP + module::NHELP + f }
     fn syscall_fn(&self) -> Option<u32> { self.sys }
     fn poll_fn(&self) -> Option<u32> { self.poll }
@@ -122,11 +121,11 @@ pub fn link(a: &[String]) {
     funcs[fnof("memset").unwrap() as usize].special = Special::MemSet;
     for n in ["malloc", "free", "pthread_mutex_lock", "pthread_mutex_unlock"] { funcs[fnof(n).expect(n) as usize].poll = true }
     // --- patches
-    let mut pat: Vec<(String, u64, u64)> = vec![]; let mut cold: HashSet<u64> = HashSet::new();
-    if let Some(p) = opt.get("patches") { for l in std::fs::read_to_string(p).unwrap_or_default().lines() { let v: Vec<&str> = l.split_whitespace().collect(); if v.len() < 2 || v[0].starts_with('#') || v[0] == "insn" { continue } let a = u64::from_str_radix(v[1].trim_start_matches("0x"), 16).unwrap(); if v[0] == "cold" { cold.insert(a); continue } let b = if v[0] == "throw" { funcs[at[&a] as usize].special = Special::Throw; continue } else if v[0] == "ret" { v[2].parse().unwrap() } else { *rsym.get(v[2]).unwrap_or_else(|| panic!("no symbol {}", v[2])) }; pat.push((v[0].into(), a, b)) } }
+    let mut pat: Vec<(String, u64, u64)> = vec![];
+    if let Some(p) = opt.get("patches") { for l in std::fs::read_to_string(p).unwrap_or_default().lines() { let v: Vec<&str> = l.split_whitespace().collect(); if v.len() < 2 || v[0].starts_with('#') || v[0] == "insn" { continue } let a = u64::from_str_radix(v[1].trim_start_matches("0x"), 16).unwrap(); let b = if v[0] == "throw" { funcs[at[&a] as usize].special = Special::Throw; continue } else if v[0] == "ret" { v[2].parse().unwrap() } else { *rsym.get(v[2]).unwrap_or_else(|| panic!("no symbol {}", v[2])) }; pat.push((v[0].into(), a, b)) } }
     println!("{} patches", pat.len());
     let sys = fnof("crw_syscall"); let poll = fnof("crw_poll"); let eh = fnof("crw_eh_find");
-    let mut w = World { mem, funcs, at, ins: vec![], rs: vec![], setjmp, sys, poll, eh, nr: vec![], inl: HashMap::new(), cold, plt };
+    let mut w = World { mem, funcs, at, ins: vec![], rs: vec![], setjmp, sys, poll, eh, nr: vec![], inl: HashMap::new(), plt };
     if let Some(t) = opt.get("trace") { for a in t.split(',') { if a != "throw" { let f = w.at[&u64::from_str_radix(a, 16).unwrap()]; w.funcs[f as usize].trace = true } } }
     // --- tiny leaves worth expanding at their call sites
     {
@@ -208,14 +207,14 @@ pub fn link(a: &[String]) {
     if let Some(d) = opt.get("dump") {
         let mut bodies = vec![vec![0u8, UNREACHABLE, END]; n]; let mut ex = vec![];
         for a in d.split(',') { let f = w.at[&u64::from_str_radix(a, 16).unwrap()]; let mut fc = Fc::new(&w, module::NIMP); let o = fc.compile(&w.funcs[f as usize], true); println!("{}: func {} in={:x} rs={:x} wasm {} bytes, arm {} bytes {:?}", a, w.wasm_index(f), w.ins[f as usize], w.rs[f as usize], o.code.len(), w.funcs[f as usize].end - w.funcs[f as usize].start, o.stats); bodies[f as usize] = o.code; ex.push((format!("f_{}", a), w.wasm_index(f))); }
-        std::fs::write(format!("{}/dump.wasm", out), module::write(&module::ModuleSpec { bodies: &bodies, table: &[], mem_min: 1024, mem_max: 1024, exports: ex, data: vec![], hints: vec![] })).unwrap();
+        std::fs::write(format!("{}/dump.wasm", out), module::write(&module::ModuleSpec { bodies: &bodies, table: &[], mem_min: 1024, mem_max: 1024, exports: ex, data: vec![] })).unwrap();
         return;
     }
     let irr = std::sync::Mutex::new(vec![]);
-    let r = par(&w, n, true, |i, o| { if o.stats.noslot > 0 && i % 997 == 0 { println!("  noslot {:x} x{}", w.funcs[i].start, o.stats.noslot) } if o.stats.irreducible > 0 { irr.lock().unwrap().push((w.funcs[i].start, w.funcs[i].end - w.funcs[i].start, w.funcs[i].pads.len(), o.code.len())) } (o.code, o.stats, o.badpc, o.ranges, o.hints) });
+    let r = par(&w, n, true, |i, o| { if o.stats.noslot > 0 && i % 997 == 0 { println!("  noslot {:x} x{}", w.funcs[i].start, o.stats.noslot) } if o.stats.irreducible > 0 { irr.lock().unwrap().push((w.funcs[i].start, w.funcs[i].end - w.funcs[i].start, w.funcs[i].pads.len(), o.code.len())) } (o.code, o.stats, o.badpc, o.ranges) });
     { let v = irr.lock().unwrap(); let mut s = String::new(); for x in v.iter() { s += &format!("{:x} {} {} {}\n", x.0, x.1, x.2, x.3) } std::fs::write(format!("{}/irreducible.txt", out), s).unwrap(); }
     let mut bodies = Vec::with_capacity(n); let mut st = Stats::default(); let mut bad: BTreeMap<u32, (u32, u64)> = BTreeMap::new(); let mut ranges = vec![]; let mut badlog = String::new();
-    let mut hints = vec![]; for (i, (c, s, b, rg, h)) in r.into_iter().enumerate() { if !h.is_empty() { hints.push((i as u32, h)) } bodies.push(c); st.unimpl += s.unimpl; st.irreducible += s.irreducible; st.tables += s.tables; st.outside += s.outside; st.oddin += s.oddin; st.noslot += s.noslot; st.pops += s.pops; for (pc, x) in b { let e = bad.entry(x & 0xffe0fc00).or_insert((0, pc)); e.0 += 1; badlog += &format!("{:x} {:08x}\n", pc, x) } ranges.extend(rg) }
+    for (c, s, b, rg) in r { bodies.push(c); st.unimpl += s.unimpl; st.irreducible += s.irreducible; st.tables += s.tables; st.outside += s.outside; st.oddin += s.oddin; st.noslot += s.noslot; st.pops += s.pops; for (pc, x) in b { let e = bad.entry(x & 0xffe0fc00).or_insert((0, pc)); e.0 += 1; badlog += &format!("{:x} {:08x}\n", pc, x) } ranges.extend(rg) }
     println!("translated {} functions, {:.1} MB wasm code, {:?} ({:?})", n, bodies.iter().map(|b| b.len()).sum::<usize>() as f64 / 1e6, st, t0.elapsed());
     std::fs::write(format!("{}/unimplemented.txt", out), badlog).unwrap();
     // --- function table: index is stored in the first word of each function
@@ -254,7 +253,7 @@ pub fn link(a: &[String]) {
         for i in 0..n { table.push(w.wasm_index(i as u32)) } // so that every function is callable by index
     }
     let mp: u64 = opt.get("pages").map(|s| s.parse().unwrap()).unwrap_or(65536);
-    let m = module::write(&module::ModuleSpec { bodies: &bodies, table: &table, mem_min: mp, mem_max: mp, exports: ex, data: vec![], hints: { let ps: HashSet<u32> = patched.iter().copied().collect(); hints.retain(|h| !ps.contains(&h.0)); hints } });
+    let m = module::write(&module::ModuleSpec { bodies: &bodies, table: &table, mem_min: mp, mem_max: mp, exports: ex, data: vec![] });
     std::fs::write(format!("{}/{}", out, if opt.contains_key("testing") { "test.wasm" } else { "game.wasm" }), &m).unwrap();
     // --- memory image: [n][addr,size]*n data
     let mut segs: Vec<(u64, u64)> = vec![(0x3f0000, 4096)]; for e in &es { for s in &e.segs { segs.push((s.0, s.1)) } } segs.sort();

@@ -4,7 +4,7 @@ use crate::wasm::{op::*, *};
 
 pub const NIMP: u32 = 2; // hcall, unimpl
 pub const NHELP: u32 = 4;
-pub struct ModuleSpec<'a> { pub bodies: &'a [Vec<u8>], pub table: &'a [u32], pub mem_min: u64, pub mem_max: u64, pub exports: Vec<(String, u32)>, pub data: Vec<(u64, Vec<u8>)>, pub hints: Vec<(u32, Vec<(u32, u8)>)> /* body index -> (offset, likely) */ }
+pub struct ModuleSpec<'a> { pub bodies: &'a [Vec<u8>], pub table: &'a [u32], pub mem_min: u64, pub mem_max: u64, pub exports: Vec<(String, u32)>, pub data: Vec<(u64, Vec<u8>)> }
 
 fn helpers() -> Vec<Vec<u8>> {
     let mut out = vec![];
@@ -90,11 +90,6 @@ pub fn write(m: &ModuleSpec) -> Vec<u8> {
     for (nm, f) in &m.exports { name(&mut s, nm); s.push(0); uleb(&mut s, *f as u64) }
     section(&mut o, 7, &s);
     s.clear(); s.push(1); s.push(0); s.extend_from_slice(&[0x41, 1, 0x0b]); uleb(&mut s, m.table.len() as u64); for f in m.table { uleb(&mut s, *f as u64) } section(&mut o, 9, &s);
-    if !m.hints.is_empty() {
-        s.clear(); name(&mut s, "metadata.code.branch_hint"); uleb(&mut s, m.hints.len() as u64);
-        for (f, h) in &m.hints { uleb(&mut s, (NIMP + NHELP + f) as u64); uleb(&mut s, h.len() as u64); for (o, v) in h { uleb(&mut s, *o as u64); s.push(1); s.push(*v) } }
-        section(&mut o, 0, &s);
-    }
     let mut c = vec![]; uleb(&mut c, n + NHELP as u64 + 2);
     for h in helpers().iter().chain(m.bodies.iter()) { uleb(&mut c, h.len() as u64); c.extend_from_slice(h) }
     let inv = [0u8, LGET, 1, LGET, 2, LGET, 3, LGET, 4, LGET, 5, LGET, 0, I32_LOAD, 0, 0, CALL_IND, 0, 0, END];

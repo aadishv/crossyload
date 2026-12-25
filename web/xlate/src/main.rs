@@ -12,7 +12,6 @@ impl Prog for TestProg {
     fn is_setjmp(&self, _: u32) -> bool { false }
     fn noret(&self, _: u32) -> bool { false }
     fn inline(&self, _: u64) -> Option<(u64, u64, Option<u64>)> { None }
-    fn cold_callee(&self, _: u64) -> bool { false }
     fn wasm_index(&self, _: u32) -> u32 { 0 }
     fn syscall_fn(&self) -> Option<u32> { None }
     fn poll_fn(&self) -> Option<u32> { None }
@@ -47,7 +46,7 @@ fn difftest(inp: &str, out: &str) {
         bodies.push(c);
     }
     // vector globals are exported through accessor-free memory copies: t-functions flush to globals; add export of v globals
-    let m = module::write(&module::ModuleSpec { bodies: &bodies, table: &[], mem_min: 0x3000, mem_max: 0x3000, exports: ex, data: vec![], hints: vec![] });
+    let m = module::write(&module::ModuleSpec { bodies: &bodies, table: &[], mem_min: 0x3000, mem_max: 0x3000, exports: ex, data: vec![] });
     std::fs::write(out, m).unwrap();
     std::fs::write(format!("{}.unimpl", out), un).unwrap();
 }
