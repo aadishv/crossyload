@@ -167,7 +167,6 @@ struct Json {
 bool parse_entries(const std::string& body, std::map<std::string, std::string>& out) {
     Json j{body};
     if (!j.find("entries")) return false;
-    j.ws();
     if (j.at() != '{') return false;
     j.i++;
     for (;;) {
