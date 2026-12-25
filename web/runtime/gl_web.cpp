@@ -88,7 +88,6 @@ static void glBindFramebuffer(int t, unsigned f) { if (t != GL_READ_FRAMEBUFFER)
 static void glUseProgram(unsigned p) { g_prog = p; enc_glUseProgram(p); }
 static void glActiveTexture(int t) { g_act = t; enc_glActiveTexture(t); }
 static void glBindTexture(int t, unsigned x) { g_texBind[(uint64_t)g_act << 32 | (uint32_t)t] = x; enc_glBindTexture(t, x); }
-static void glBindSampler(int u, unsigned s) { enc_glBindSampler(u, s); }
 static void glBindRenderbuffer(int t, unsigned r) { g_rbo = r; enc_glBindRenderbuffer(t, r); }
 static void glViewport(int x, int y, int w, int h) { g_vp[0] = x; g_vp[1] = y; g_vp[2] = w; g_vp[3] = h; enc_glViewport(x, y, w, h); }
 static void glScissor(int x, int y, int w, int h) { g_sc[0] = x; g_sc[1] = y; g_sc[2] = w; g_sc[3] = h; enc_glScissor(x, y, w, h); }
@@ -99,16 +98,6 @@ static void glPixelStorei(int n, int v) {
         case GL_UNPACK_SKIP_ROWS: g_skipR = v; break; case GL_UNPACK_SKIP_PIXELS: g_skipP = v; break; case GL_UNPACK_SKIP_IMAGES: g_skipI = v; break; }
     enc_glPixelStorei(n, v);
 }
-static void glReadBuffer(int b) { enc_glReadBuffer(b); }
-static void glDrawElements(int m, int n, int t, const void* i) { enc_glDrawElements(m, n, t, i); }
-static void glDrawElementsInstanced(int m, int n, int t, const void* i, int c) { enc_glDrawElementsInstanced(m, n, t, i, c); }
-static void glRenderbufferStorage(int t, int f, int w, int h) { enc_glRenderbufferStorage(t, f, w, h); }
-static void glTexStorage2D(int t, int l, int f, int w, int h) { enc_glTexStorage2D(t, l, f, w, h); }
-static void glTexStorage3D(int t, int l, int f, int w, int h, int d) { enc_glTexStorage3D(t, l, f, w, h, d); }
-static void glFramebufferTexture2D(int t, int a, int tt, unsigned x, int l) { enc_glFramebufferTexture2D(t, a, tt, x, l); }
-static void glFramebufferTextureLayer(int t, int a, unsigned x, int l, int z) { enc_glFramebufferTextureLayer(t, a, x, l, z); }
-static void glFramebufferRenderbuffer(int t, int a, int rt, unsigned r) { enc_glFramebufferRenderbuffer(t, a, rt, r); }
-static void glCopyTexImage2D(int t, int l, int f, int x, int y, int w, int h, int b) { enc_glCopyTexImage2D(t, l, f, x, y, w, h, b); }
 
 // ---------------------------------------------------------------- objects
 enum { K_BUF, K_TEX, K_FBO, K_RBO, K_VAO, K_SMP, K_QRY, K_SHD, K_PROG };
@@ -363,7 +352,7 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name);
 #define N(x) {#x, (void*)x}
 namespace gli { static const SymbolMap& gltab() {
     static const SymbolMap t = { GL_GEN_TABLE
-        N(glBindBuffer), N(glBindBufferBase), N(glBindBufferRange), N(glBindVertexArray), N(glBindFramebuffer), N(glUseProgram), N(glActiveTexture), N(glBindTexture), N(glBindSampler), N(glBindRenderbuffer), N(glViewport), N(glScissor), N(glEnable), N(glDisable), N(glPixelStorei), N(glReadBuffer), N(glDrawElements), N(glDrawElementsInstanced), N(glRenderbufferStorage), N(glTexStorage2D), N(glTexStorage3D), N(glFramebufferTexture2D), N(glFramebufferTextureLayer), N(glFramebufferRenderbuffer), N(glCopyTexImage2D),
+        N(glBindBuffer), N(glBindBufferBase), N(glBindBufferRange), N(glBindVertexArray), N(glBindFramebuffer), N(glUseProgram), N(glActiveTexture), N(glBindTexture), N(glBindRenderbuffer), N(glViewport), N(glScissor), N(glEnable), N(glDisable), N(glPixelStorei),
         N(glGenBuffers), N(glDeleteBuffers), N(glGenTextures), N(glDeleteTextures), N(glGenFramebuffers), N(glDeleteFramebuffers), N(glGenRenderbuffers), N(glDeleteRenderbuffers), N(glGenVertexArrays), N(glDeleteVertexArrays), N(glGenSamplers), N(glDeleteSamplers), N(glGenQueries), N(glDeleteQueries), N(glCreateShader), N(glCreateProgram), N(glDeleteProgram), N(glDeleteShader), N(glBufferData), N(glBufferSubData), N(glMapBufferRange), N(glFlushMappedBufferRange), N(glUnmapBuffer),
         N(glUniform1fv), N(glUniform2fv), N(glUniform3fv), N(glUniform4fv), N(glUniform1iv), N(glUniform2iv), N(glUniform3iv), N(glUniform4iv), N(glUniform1uiv), N(glUniform2uiv), N(glUniform3uiv), N(glUniform4uiv), N(glUniformMatrix3fv), N(glUniformMatrix4fv), N(glTexImage2D), N(glTexSubImage2D), N(glTexImage3D), N(glTexSubImage3D), N(glCompressedTexImage2D), N(glCompressedTexSubImage2D), N(glCompressedTexImage3D), N(glCompressedTexSubImage3D), N(glTexParameteriv), N(glVertexAttrib4fv), N(glInvalidateFramebuffer), N(glDrawBuffers), N(glClearBufferfv), N(glClearBufferiv), N(glClearBufferuiv), N(glReadPixels),
         N(glShaderSource), N(glLinkProgram), N(glBindAttribLocation), N(glGetProgramiv), N(glGetProgramInfoLog), N(glGetShaderiv), N(glGetShaderInfoLog), N(glGetShaderSource), N(glGetUniformLocation), N(glGetAttribLocation), N(glGetActiveAttrib), N(glGetActiveUniform), N(glGetUniformBlockIndex), N(glGetActiveUniformBlockName), N(glGetActiveUniformBlockiv), N(glGetActiveUniformsiv), N(glGetUniformIndices), N(glGetUniformiv), N(glProgramParameteri), N(glProgramBinary), N(glGetProgramBinary),

@@ -26,7 +26,7 @@ for f in funcs:
     params = ', '.join('%s a%d' % (ct.get(t, 'unsigned'), i) for i, t in enumerate(a))
     if 's' in a:
         op += 1; continue
-    skip = {'bindBuffer', 'bindBufferBase', 'bindBufferRange', 'drawElements', 'drawElementsInstanced', 'linkProgram', 'bindFramebuffer', 'renderbufferStorage', 'texStorage2D', 'texStorage3D', 'useProgram', 'bindVertexArray', 'pixelStorei', 'readBuffer','viewport','scissor','activeTexture','copyTexImage2D','framebufferTextureLayer','framebufferTexture2D','bindTexture','framebufferRenderbuffer','bindRenderbuffer','enable','disable','bindSampler'}
+    skip = {'bindBuffer', 'bindBufferBase', 'bindBufferRange', 'linkProgram', 'bindFramebuffer', 'useProgram', 'bindVertexArray', 'pixelStorei','viewport','scissor','activeTexture','bindTexture','bindRenderbuffer','enable','disable'}
     fn = 'static inline void enc_%s' % g if n in skip else 'static void %s' % g
     body = ' '.join('p[%d] = %s;' % (i + 1, 'fbits(a%d)' % i if t == 'f' else '(uint32_t)(uintptr_t)a%d' % i if t == 'p' else '(uint32_t)a%d' % i) for i, t in enumerate(a))
     C.append('%s(%s) { uint32_t* p = gl_cmd(%d, %d); %s gl_commit(); }' % (fn, params, op, len(a), body))
