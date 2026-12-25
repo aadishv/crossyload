@@ -27,6 +27,7 @@ struct CrwBoot {
 #define CRW_BOOT_ADDR 0x10000
 #define CRW_BOOT ((struct CrwBoot*)CRW_BOOT_ADDR)
 #define CRW_PENDING ((volatile uint32_t*)0x18000)
+// 0x19000..0x1a000: locks of translated list pops (POP_LOCKS in xlate)
 
 extern int crw_native; // running directly on Linux (debugging) instead of as wasm
 

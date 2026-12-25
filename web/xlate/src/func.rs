@@ -32,7 +32,7 @@ pub trait Prog: Sync {
 pub struct FuncIn { pub start: u64, pub end: u64, pub pads: Vec<u64>, pub sites: Vec<(u64, u64, u64)>, pub lsda: u64, pub special: Special, pub poll: bool, pub trace: bool, pub warm: bool /* returns at once when called with sp == 0: lets idle threads trigger compilation */ }
 
 #[derive(Default, Clone, Copy, Debug)]
-pub struct Stats { pub unimpl: u32, pub irreducible: u32, pub tables: u32, pub badbr: u32, pub outside: u32, pub oddin: u32, pub noslot: u32 }
+pub struct Stats { pub unimpl: u32, pub irreducible: u32, pub tables: u32, pub badbr: u32, pub outside: u32, pub oddin: u32, pub noslot: u32, pub pops: u32 }
 
 #[derive(Clone, Debug)]
 enum Term { Goto(usize), Cond(u32, u64, usize, usize), Ret, TailB(u64), TailBr(u32), Switch(u32, Vec<usize>, u64, u64), Trap, Fall, NoRet /* call that never returns */ }
@@ -54,6 +54,7 @@ pub const T_FN: u32 = 0; // type index of (i32,i64*4)->i64
 pub const F_HCALL: u32 = 0; // imported function indices
 pub const F_UNIMPL: u32 = 1;
 pub const PEND_ADDR: i32 = 0x18000; // guest address of the "signals pending" word
+pub const POP_LOCKS: u32 = 0x19000; // guest address of 64 locks, 64 bytes apart: list removals, by bits 6..11 of the head's address
 
 impl<'a, P: Prog> Fc<'a, P> {
     pub fn new(p: &'a P, helper_base: u32) -> Self {
@@ -388,9 +389,22 @@ impl<'a, P: Prog> Fc<'a, P> {
     fn insn(&mut self, w: u32, pc: u64, f: &FuncIn) {
         self.b.skipst = self.saves.get(&pc).map_or(0, |s| s.0);
         if matches!(flow(w, pc), Flow::Bl(_) | Flow::Blr(_) | Flow::Svc(_)) { self.site(f, pc) }
+        self.b.pop = self.pop(w, pc, f); if self.b.pop != Pop::No && !self.b.emit { self.st.pops += 1 }
         self.insn1(w, pc);
-        self.b.skipst = 0;
+        self.b.skipst = 0; self.b.pop = Pop::No;
         self.track(w, pc);
+    }
+    /// ldaxr xT,[xH]; cbz xT; ldr xN,[xT]; stlxr xN,[xH] or ldaxr; tst xT,#3; b.ne; ldr; cbz xN; stlxr or ldaxr; cbz; stlxr xzr
+    fn pop(&self, w: u32, pc: u64, f: &FuncIn) -> Pop {
+        if w & 0xffe07c00 != 0xc8007c00 { return Pop::No }
+        let at = |k: u64| if pc >= f.start + 4 * k { self.p.word(pc - 4 * k) } else { 0 };
+        let (n, cbz) = (bits(w, 4, 0), |x: u32, r: u32| x & 0xff00001f == 0xb4000000 | r);
+        let ldaxr = |x: u32, t: u32| x == 0xc85ffc00 | w & 0x3e0 | t;
+        if n == 31 { let t = bits(at(2), 4, 0); return if cbz(at(1), t) && ldaxr(at(2), t) { Pop::All } else { Pop::No } }
+        let k = if cbz(at(1), n) { 2 } else { 1 };
+        let t = bits(at(k), 9, 5);
+        let ok = at(k) == 0xf9400000 | t << 5 | n && if k == 1 { cbz(at(2), t) && ldaxr(at(3), t) } else { at(3) & 0xff00001f == 0x54000001 && at(4) == 0xf240041f | t << 5 && ldaxr(at(5), t) };
+        if ok { Pop::Node } else { Pop::No }
     }
     fn insn1(&mut self, w: u32, pc: u64) {
         match flow(w, pc) {

@@ -23,6 +23,10 @@ pub const G_TP: u32 = 31; // i64
 pub const G_V: u32 = 32; // globals 32..=63 : v0..v31 (v128)
 pub const G_SP: u32 = 64; // i32, only used for thread start / signal delivery
 
+/// what a stlxr takes off a list: nothing, its first node, all of it
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pop { No, Node, All }
+
 pub const H_UMULH: u32 = 0;
 pub const H_SMULH: u32 = 1;
 pub const H_RBIT64: u32 = 2;
@@ -52,6 +56,7 @@ pub struct B {
     pub skipst: u8, // bit i: the i-th register of this store is a callee-saved spill that is not needed
     pub test: bool,
     pub mon: u32,
+    pub pop: Pop,
 }
 fn tyix(t: u8) -> usize { (0x7f - t) as usize }
 const NOL: u32 = u32::MAX;
@@ -59,7 +64,7 @@ const NOL: u32 = u32::MAX;
 impl B {
     pub fn new(helper_base: u32) -> B {
         B { emit: false, code: vec![], accs: vec![], cur: 0, side: false, kx: [None; 31], wt: vec![], web: vec![], live: vec![], skip: vec![], kset: vec![], fmat: vec![], finfo: HashMap::new(),
-            ltypes: vec![], nparams: 5, regloc: [[NOL; 5]; 65], tmps: Default::default(), tmpn: [0; 5], floc: [NOL; 8], helper_base, unimpl: false, skipst: 0, test: false, mon: NOL }
+            ltypes: vec![], nparams: 5, regloc: [[NOL; 5]; 65], tmps: Default::default(), tmpn: [0; 5], floc: [NOL; 8], helper_base, unimpl: false, skipst: 0, test: false, mon: NOL, pop: Pop::No }
     }
     pub fn reset(&mut self) {
         self.emit = false; self.code.clear(); self.accs.clear(); self.cur = 0; self.kx = [None; 31];
