@@ -95,10 +95,6 @@ static std::shared_ptr<Object> new_proxy(ENV* env, JProxy::Kind kind, jlong ptr,
     return p;
 }
 
-static jobject local(ENV* env, const std::shared_ptr<Object>& o) {
-    return o ? (jobject)JNITypes<std::shared_ptr<Object>>::ToJNIReturnType(env, o) : nullptr;
-}
-
 // Invoke an interface method on a native proxy.
 static void java_invoke(ENV* env, const std::shared_ptr<Object>& obj, const char* iface, const char* name, const char* sig, std::vector<std::shared_ptr<Object>> args) {
     auto p = as<JProxy>(obj.get());

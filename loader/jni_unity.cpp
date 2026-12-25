@@ -20,10 +20,7 @@ _JNIEnv* jni_env() {
     return env;
 }
 
-template <class T> static jobject to_ref(JNIEnv* env, const std::shared_ptr<T>& o) {
-    auto ref = JNITypes<std::shared_ptr<T>>::ToJNIReturnType(ENV::FromJNIEnv(env), o);
-    return env->NewGlobalRef((jobject)ref);
-}
+static jobject to_ref(JNIEnv* env, const std::shared_ptr<Object>& o) { return env->NewGlobalRef(local(ENV::FromJNIEnv(env), o)); }
 
 void* native_of(ENV* env, const char* cls, const char* name) {
     auto c = env->GetClass(cls);
@@ -380,7 +377,7 @@ static void drain_input(JNIEnv* jenv) {
             }
             if (k->action == 1 && swallowedUp.erase(k->keyCode)) continue;
         }
-        jobject ref = (jobject)JNITypes<std::shared_ptr<Object>>::ToJNIReturnType(ENV::FromJNIEnv(jenv), e);
+        jobject ref = local(ENV::FromJNIEnv(jenv), e);
         inject(jenv, r_player, ref, 0);
     }
 }
