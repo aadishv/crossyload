@@ -557,6 +557,27 @@ static void remove_redundant_cleanups() {
     if (a != 1 || b != 2) LOGW("redundant cleanups: expected 1 and 2");
 }
 
+// ---- RectTransform setters
+// Twice a frame every canvas sets its unchanged anchors and pivot again. libunity's setters flush
+// the pending changes of the whole hierarchy below before they compare; whoever reads a rect flushes too.
+static unsigned (*orig_set_rect[3])(char*, const uint64_t*);
+template <int I, int OFF> static unsigned hook_set_rect(char* self, const uint64_t* v) { // v: Vector2
+    return *(uint64_t*)(self + OFF) == *v ? 0 : orig_set_rect[I](self, v);
+}
+
+static void install_rect_early_return() {
+    // not exported, so at the offsets of one libunity.so (sha256 e3cc7e30...)
+    char* base = (char*)linker::dlsym(linker::dlopen("libunity.so", 0), "JNI_OnLoad") - 0x8bc3d8;
+    struct { int at; void* hook; } setters[] = {{0x585cd0, (void*)hook_set_rect<0, 0xc8>}, {0x585d7c, (void*)hook_set_rect<1, 0xd0>}, {0x585fc0, (void*)hook_set_rect<2, 0xe8>}};
+    static const uint32_t expected[] = {0xa9bd5ffe, 0xa90157f6, 0xa9024ff4, 0xf0008b16};
+#ifdef CROSSY_WEB
+    if (crw_native) // in wasm a function's first word is its table index
+#endif
+    for (auto& s : setters) if (memcmp(base + s.at, expected, sizeof expected)) { LOGW("RectTransform setters: not the libunity.so we know"); return; }
+    for (int i = 0; i < 3; i++)
+        if (!(*(void**)&orig_set_rect[i] = hook_function(base + setters[i].at, setters[i].hook))) LOGW("could not hook the RectTransform setter at %x", setters[i].at);
+}
+
 // While timeScale is 0 (pause menu, "Revive?") UIManager broadcasts "Update" through its
 // whole hierarchy every frame, on top of the Update calls Unity makes anyway. Looking
 // for receivers in thousands of objects costs more than the rest of the frame.
@@ -632,6 +653,7 @@ static void apply_patches() {
     remove_pause_update_broadcast();
     install_unload_policy();
     install_clip_softness_skip();
+    install_rect_early_return();
     if (!getenv("CR_SELECTION_HIGHLIGHTS")) install_no_selection_highlights();
     // Every analytics event otherwise throws (and logs) a TypeInitializationException,
     // which costs milliseconds and caused visible hitches during play.

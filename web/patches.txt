@@ -11,6 +11,9 @@ insn 0x66d1148 d503201f
 insn 0x66fcd18 d503201f
 jump 0x8b1407c _ZL23hook_UnloadUnusedAssetsPKv
 hook 0x8ea08d4 _ZL23hook_UpdateClipSoftnessPcPKv
+hook 0x2585cd0 _ZL13hook_set_rectILi0ELi200EEjPcPKm
+hook 0x2585d7c _ZL13hook_set_rectILi1ELi208EEjPcPKm
+hook 0x2585fc0 _ZL13hook_set_rectILi2ELi232EEjPcPKm
 hook 0x676fec8 _ZL36hook_VisualsController_UpdateVisualsPcPKv
 ret 0x68caa80 0
 ret 0x68caae4 0
