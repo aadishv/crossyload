@@ -5,7 +5,6 @@
 
 static uint16_t u16(const uint8_t* p) { return p[0] | (p[1] << 8); }
 static uint32_t u32(const uint8_t* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
-static uint64_t u64(const uint8_t* p) { return u32(p) | ((uint64_t)u32(p + 4) << 32); }
 
 bool ZipFile::open(const std::string& p) {
     path = p;
@@ -24,18 +23,6 @@ bool ZipFile::open(const std::string& p) {
     uint64_t cdCount = u16(&buf[eocd + 10]);
     uint64_t cdSize = u32(&buf[eocd + 12]);
     uint64_t cdOff = u32(&buf[eocd + 16]);
-    // zip64 locator
-    if (eocd >= 20 && u32(&buf[eocd - 20]) == 0x07064b50) {
-        uint64_t z64 = u64(&buf[eocd - 20 + 8]);
-        uint8_t rec[56];
-        fseeko(f, z64, SEEK_SET);
-        fread(rec, 1, 56, f);
-        if (u32(rec) == 0x06064b50) {
-            cdCount = u64(rec + 32);
-            cdSize = u64(rec + 40);
-            cdOff = u64(rec + 48);
-        }
-    }
     std::vector<uint8_t> cd(cdSize);
     fseeko(f, cdOff, SEEK_SET);
     fread(cd.data(), 1, cdSize, f);
@@ -51,17 +38,6 @@ bool ZipFile::open(const std::string& p) {
         uint16_t nameLen = u16(e + 28), extraLen = u16(e + 30), commentLen = u16(e + 32);
         en.localOffset = u32(e + 42);
         std::string name((const char*)e + 46, nameLen);
-        const uint8_t* extra = e + 46 + nameLen;
-        for (size_t x = 0; x + 4 <= extraLen;) {
-            uint16_t id = u16(extra + x), len = u16(extra + x + 2);
-            if (id == 1) {
-                const uint8_t* z = extra + x + 4;
-                if (en.size == 0xFFFFFFFF) { en.size = u64(z); z += 8; }
-                if (en.compSize == 0xFFFFFFFF) { en.compSize = u64(z); z += 8; }
-                if (en.localOffset == 0xFFFFFFFF) { en.localOffset = u64(z); }
-            }
-            x += 4 + len;
-        }
         entries[name] = en;
         pos += 46 + nameLen + extraLen + commentLen;
     }
