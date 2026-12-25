@@ -372,9 +372,9 @@ void il2cpp_tick() {
     // blocks UnityMain in pthread_cond_wait on a separate, unsynchronized timer.
     // Setting targetFrameRate > 2*refreshHz makes Unity's vsync divider round to 0.
     int unityTarget = std::max(g_targetFps * 4, 1000);
-    if (!icall_get_targetFrameRate || icall_get_targetFrameRate() != unityTarget) {
+    if (icall_get_targetFrameRate() != unityTarget) {
         icall_set_targetFrameRate(unityTarget);
-        if (icall_set_vSyncCount) icall_set_vSyncCount(0);
+        icall_set_vSyncCount(0);
         LOGI("targetFrameRate -> %d (host pacing %d fps)", unityTarget, g_targetFps);
     }
 }
