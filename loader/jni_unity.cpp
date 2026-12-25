@@ -3,7 +3,6 @@
 #include "zip.h"
 
 #include <mcpelauncher/linker.h>
-#include <chrono>
 #include <set>
 #include <SDL3/SDL_timer.h>
 #include <atomic>
@@ -198,10 +197,6 @@ static void note_consumed(uint64_t hostNs, const char* what) {
     LOGI("latency: %s consumed %.2f ms after OS event", what, (SDL_GetTicksNS() - hostNs) / 1e6);
 }
 
-static jlong uptime_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
 static std::mutex g_inputMutex;
 static std::deque<std::shared_ptr<Object>> g_input;
 static jlong g_downTime;
@@ -304,7 +299,7 @@ void define_input(ENV* env) {
 void jni_post_touch(int action, float x, float y, uint64_t eventNs) {
     auto env = ENV::FromJNIEnv(jni_env());
     auto e = mk<JMotionEvent>(env, "android/view/MotionEvent");
-    jlong now = uptime_ms();
+    jlong now = now_ms();
     if (action == 0) g_downTime = now;
     e->action = action;
     e->x = x;
@@ -325,7 +320,7 @@ void jni_post_key(int action, int keycode, uint64_t eventNs) {
     auto e = mk<JKeyEvent>(env, "android/view/KeyEvent");
     e->action = action;
     e->keyCode = keycode;
-    e->downTime = e->eventTime = uptime_ms();
+    e->downTime = e->eventTime = now_ms();
     e->hostNs = eventNs;
     {
         std::lock_guard<std::mutex> g(g_inputMutex);

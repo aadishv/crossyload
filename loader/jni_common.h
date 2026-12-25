@@ -1,6 +1,7 @@
 #pragma once
 #include "common.h"
 #include <jnivm.h>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -21,6 +22,7 @@ inline std::shared_ptr<String> jstr(const std::string& s) { return std::make_sha
 inline std::string sstr(const std::shared_ptr<String>& s) { return s ? std::string(*s) : std::string(); }
 inline std::string sstr(Object* o) { auto s = dynamic_cast<String*>(o); return s ? std::string(*s) : std::string(); }
 template <class T> inline T* as(Object* o) { return dynamic_cast<T*>(o); }
+inline int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 void jextends(ENV* env, const char* cls, const char* base);
 
