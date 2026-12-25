@@ -145,6 +145,20 @@ void jni_start_unity() {
     LOGI("resumed");
 }
 
+void jni_set_paused(bool paused) {
+    JNIEnv* jenv = jni_env();
+    LocalFrame frame;
+    ENV* env = ENV::FromJNIEnv(jenv);
+    auto focus = (void (*)(JNIEnv*, jobject, jboolean))native_of(env, PA, "nativeFocusChanged");
+    if (paused) {
+        focus(jenv, r_player, false);
+        ((jboolean (*)(JNIEnv*, jobject))native_of(env, PA, "nativePause"))(jenv, r_player);
+    } else {
+        ((void (*)(JNIEnv*, jobject))native_of(env, PA, "nativeResume"))(jenv, r_player);
+        focus(jenv, r_player, true);
+    }
+}
+
 bool jni_render_frame() {
     static JNIEnv* jenv = jni_env();
     static auto render = (jboolean (*)(JNIEnv*, jobject))native_of(ENV::FromJNIEnv(jenv), PA, "nativeRender");
@@ -388,10 +402,11 @@ static void drain_input(JNIEnv* jenv) {
     }
     for (auto& e : events) {
         if (auto k = dynamic_cast<JKeyEvent*>(e.get())) {
+            if (k->keyCode == 66) k->keyCode = 62; // the game reads enter as space and escape at once: it would pause a run
             // TouchController actions: Up=1 Down=2 Left=3 Right=4
             int a = 0;
             switch (k->keyCode) {
-            case 19: case 51: case 62: case 66: a = 1; break; // up, W, space, enter
+            case 19: case 51: case 62: a = 1; break;          // up, W, space
             case 20: case 47: a = 2; break;                   // down, S
             case 21: case 29: a = 3; break;                   // left, A
             case 22: case 32: a = 4; break;                   // right, D

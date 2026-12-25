@@ -54,8 +54,8 @@ async function boot() {
     files.forEach(([name, data], i) => { const inMem = Array.isArray(data), p = inMem ? data[0] : alloc(data.length + 16), nm = enc.encode(name), np = alloc(nm.length + 1); if (!inMem) U8.set(data, p); U8.set(nm, np); U32.set([np, nm.length, p, inMem ? data[1] : data.length], (tab >>> 2) + i * 4); });
     let warmAt = 0, warmN = 0; if (wl && !q.has('nowarm')) { warmN = wl.byteLength >> 2; warmAt = alloc(wl.byteLength); U8.set(new Uint8Array(wl), warmAt); }
     const stackLo = meta.heapStart, stackHi = stackLo + (8 << 20), B = BOOT >> 2;
-    const cv = $('c'), dpr = Math.min(devicePixelRatio || 1, +(q.get('dpr') || 2));
-    const size = () => [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1];
+    const cv = $('c'); let ratio, dpr;
+    const size = () => (ratio = devicePixelRatio, dpr = Math.min(ratio || 1, +(q.get('dpr') || 2)), [Math.max(64, Math.round(cv.clientWidth * dpr)) & ~1, Math.max(64, Math.round(cv.clientHeight * dpr)) & ~1]);
     let [W, H] = size(); cv.width = W; cv.height = H;
     U32.set([stackHi, top, tab, files.length, W, H], B); F32[B + 6] = dpr; F32[B + 7] = crw.hz = await refresh; new Int32Array(mem.buffer)[B + 14] = -new Date().getTimezoneOffset();
     // --- initial process stack
@@ -112,22 +112,37 @@ async function boot() {
     // --- display clock
     const vs = B + 8, G = U32[B + 12] >> 2; let frames = 0, last = performance.now(), prev = 0; crw.fps = 0;
     const ft = []; let lf = 0, lt = 0; crw.times = () => { const a = ft.splice(0).sort((x, y) => x - y), q = p => +(a[Math.floor(a.length * p)] || 0).toFixed(1); return { n: a.length, p50: q(.5), p95: q(.95), p99: q(.99), max: +(a.at(-1) || 0).toFixed(1), over25: a.filter(x => x > 25).length, over50: a.filter(x => x > 50).length }; };
-    const tick = () => { { const f = I32[G + 4], n = performance.now(); if (f !== lf) { if (lt) ft.push((n - lt) / Math.max(1, f - lf)); lf = f; lt = n; } } Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+    const tick = () => { { const f = I32[G + 4], n = performance.now(); if (f !== lf) { if (lt) ft.push((n - lt) / Math.max(1, f - lf)); lf = f; lt = n; } } Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); if (devicePixelRatio !== ratio) fit(); requestAnimationFrame(tick); }; // a new ratio alone does not resize the element, and its media query is not always told
+    requestAnimationFrame(tick);
     setInterval(() => { const n = performance.now(), f = I32[G + 4]; crw.fps = (f - prev) * 1000 / (n - last); prev = f; last = n; crw.frames = f; if (q.has('fps')) $('f').textContent = crw.fps.toFixed(0) + ' fps'; if (f > 2) $('s').style.display = 'none'; }, 1000);
-    document.addEventListener('visibilitychange', () => { I32[B + 16] = document.hidden ? 1 : 0; Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); /* no frames come while hidden, but the runtime saves then */ if (ac) document.hidden ? ac.suspend() : ac.resume(); });
+    document.addEventListener('visibilitychange', () => { I32[B + 16] = document.hidden ? 1 : 0; Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); /* no frames come while hidden, but the runtime pauses the game and saves then */ if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 
     // --- input
     const push = (type, a, x, y) => { const h = I32[B + 9], p = B + 30 + (h & 255) * 4; I32[p] = type; I32[p + 1] = a; F32[p + 2] = x; F32[p + 3] = y; Atomics.store(I32, B + 9, h + 1); };
     const pt = (ty, e) => { const r = cv.getBoundingClientRect(); push(ty, 0, (e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height); };
     let down = null;
-    cv.addEventListener('pointerdown', e => { if (down !== null) return; down = e.pointerId; cv.setPointerCapture(e.pointerId); cv.focus(); pt(0, e); audio(); });
+    cv.addEventListener('contextmenu', e => e.preventDefault());
+    cv.addEventListener('pointerdown', e => { if (e.button || down !== null) return; wheelEnd(); down = e.pointerId; cv.setPointerCapture(e.pointerId); cv.focus(); pt(0, e); audio(); });
     cv.addEventListener('pointermove', e => { if (e.pointerId === down) pt(2, e); });
-    const up = e => { if (e.pointerId === down) { down = null; pt(1, e); } }; cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    const up = e => { if (e.pointerId === down) { down = null; pt(1, e); } }; cv.addEventListener('pointerup', up);
+    cv.addEventListener('pointercancel', e => { if (e.pointerId === down) { down = null; pt(5, e); } });
+    // the wheel drags what is under the cursor (a > 0: the runtime drops it on the title and in a run); a = 1 gets a frame of its own; it ends cancelled, never a click
+    let wh = null; const wheelEnd = () => { if (wh) { clearTimeout(wh.t); push(5, 1, wh.x, wh.y); wh = null; } };
+    cv.addEventListener('wheel', e => {
+        if (e.ctrlKey) return; e.preventDefault(); if (down !== null || !(e.deltaX || e.deltaY)) return;
+        const r = cv.getBoundingClientRect(), k = W / r.width, u = [1, 24, r.height][e.deltaMode] * k;
+        const dx = -e.deltaX * u, dy = -e.deltaY * u;
+        if (!wh) { // a list only starts to follow once the touch has moved some way, so go that far first
+            wh = { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * H / r.height }; push(0, 1, wh.x, wh.y);
+            const d = 20 * k / Math.hypot(dx, dy); wh.x += dx * d; wh.y += dy * d; push(2, 1, wh.x, wh.y);
+        }
+        wh.x += dx; wh.y += dy; push(2, 2, wh.x, wh.y); clearTimeout(wh.t); wh.t = setTimeout(wheelEnd, 300); // released sooner, a list glides on for several times the turn
+    }, { passive: false });
     const KEY = { ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22, KeyW: 51, KeyA: 29, KeyS: 47, KeyD: 32, Space: 62, Enter: 66, Escape: 4 };
     addEventListener('keydown', e => { const k = KEY[e.code]; if (!k || e.metaKey || e.ctrlKey) return; e.preventDefault(); if (!e.repeat) push(3, k, 0, 0); audio(); });
     addEventListener('keyup', e => { const k = KEY[e.code]; if (k) push(4, k, 0, 0); });
     crw.push = push;
-    new ResizeObserver(() => { const [a, b] = size(); if (a === W && b === H) return; W = a; H = b; glw.postMessage({ t: 'resize', w: W, h: H }); I32[B + 4] = W; I32[B + 5] = H; }).observe(cv);
+    const fit = () => { const [a, b] = size(); F32[B + 6] = dpr; if (a === W && b === H) return; W = a; H = b; glw.postMessage({ t: 'resize', w: W, h: H }); I32[B + 4] = W; I32[B + 5] = H; }; new ResizeObserver(fit).observe(cv);
 
     // --- audio (needs a user gesture)
     const audio = async () => {
@@ -142,7 +157,7 @@ async function boot() {
 async function share({ data, text }) {
     const png = data && data[0] === 0x89, file = data && new File([data], png ? 'crossyroad.png' : 'crossyroad.jpg', { type: png ? 'image/png' : 'image/jpeg' });
     const what = file && navigator.canShare && navigator.canShare({ files: [file] }) ? { files: [file], text } : { text };
-    try { if (navigator.share) return await navigator.share(what); } catch (e) { if (e.name === 'AbortError') return; }
+    try { if (navigator.share) return await navigator.share(what); } catch (e) { if (e.name === 'AbortError' || e.name === 'InvalidStateError') return; } // dismissed, or the sheet is still open
     if (file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
     else if (text) await navigator.clipboard.writeText(text).catch(() => {});
 }
