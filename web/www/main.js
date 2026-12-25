@@ -91,7 +91,6 @@ async function boot() {
                 case 'warmed': crw.warmNext(); if (--warming === 0) say(`[host] ${warmN} functions compiled ahead at ${(performance.now() - T | 0)} ms`); break;
                 case 'crash': fail(m); break;
                 case 'share': share(d); break;
-                case 'exit': say(`[host] exit ${m}`); break;
                 case 'persist': { if (!db) break; const st = store('readwrite'); st.transaction.onabort = () => { const m = 'Saving failed: ' + st.transaction.error; if (!crw.crashes.includes(m)) fail(m); }; d.data ? st.put(d.data, d.name) : st.delete(d.name); break; }
             }
         };
