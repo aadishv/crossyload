@@ -122,7 +122,6 @@ void* looper_prepare_current() { return ALooper_prepare(0); }
 void looper_wake(void* l) { if (l) ALooper_wake((ALooper*)l); }
 void looper_poll(int timeoutMs) { ALooper_pollOnce(timeoutMs, nullptr, nullptr, nullptr); }
 void looper_pump() {
-    if (!t_looper) return;
     for (int i = 0; i < 64; i++) {
         int r = ALooper_pollOnce(0, nullptr, nullptr, nullptr);
         if (r == ALOOPER_POLL_TIMEOUT || r == ALOOPER_POLL_ERROR) break;

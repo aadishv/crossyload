@@ -106,7 +106,6 @@ static const char* PA = "com/unity3d/player/UnityPlayerForActivityOrService";
 void jni_start_unity() {
     JNIEnv* jenv = jni_env();
     ENV* env = ENV::FromJNIEnv(jenv);
-    looper_prepare_current();
     jni_attach_game_looper();
 
     std::string libmain = paths::libDir + "/libmain.so";
