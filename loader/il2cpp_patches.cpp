@@ -454,7 +454,6 @@ static void dump_methods(const char* path) {
     void* h = linker::dlopen("libil2cpp.so", 0);
     auto count = (size_t (*)(const Il2CppImage*))linker::dlsym(h, "il2cpp_image_get_class_count");
     auto get = (Il2CppClass* (*)(const Il2CppImage*, size_t))linker::dlsym(h, "il2cpp_image_get_class");
-    auto cname = (const char* (*)(Il2CppClass*))linker::dlsym(h, "il2cpp_class_get_name");
     auto ns = (const char* (*)(Il2CppClass*))linker::dlsym(h, "il2cpp_class_get_namespace");
     FILE* f = fopen(path, "w");
     if (!f || !count || !get) return;
@@ -464,7 +463,7 @@ static void dump_methods(const char* path) {
         auto img = il2cpp_assembly_get_image(assemblies[i]);
         for (size_t c = 0, m = count(img); c < m; c++) {
             Il2CppClass* k = get(img, c); void* it = nullptr;
-            while (auto me = il2cpp_class_get_methods(k, &it)) if (me->methodPointer) { fprintf(f, "%lx %s.%s::%s\n", (unsigned long)me->methodPointer, ns(k), cname(k), il2cpp_method_get_name(me)); total++; }
+            while (auto me = il2cpp_class_get_methods(k, &it)) if (me->methodPointer) { fprintf(f, "%lx %s.%s::%s\n", (unsigned long)me->methodPointer, ns(k), il2cpp_class_get_name(k), il2cpp_method_get_name(me)); total++; }
         }
     }
     fclose(f);
