@@ -133,23 +133,18 @@ static EGLContext w_eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext share
 typedef int64_t S; // stack slot
 #define GLFN(name, ...) static void (*r_##name)(__VA_ARGS__);
 GLFN(glBlitFramebuffer, int, int, int, int, int, int, int, int, unsigned, unsigned)
-GLFN(glBlitFramebufferANGLE, int, int, int, int, int, int, int, int, unsigned, unsigned)
-GLFN(glBlitFramebufferNV, int, int, int, int, int, int, int, int, unsigned, unsigned)
 GLFN(glTexSubImage3D, unsigned, int, int, int, int, int, int, int, unsigned, unsigned, const void*)
-GLFN(glTexSubImage3DOES, unsigned, int, int, int, int, int, int, int, unsigned, unsigned, const void*)
 GLFN(glCompressedTexSubImage3D, unsigned, int, int, int, int, int, int, int, unsigned, int, const void*)
-GLFN(glCompressedTexSubImage3DOES, unsigned, int, int, int, int, int, int, int, unsigned, int, const void*)
-GLFN(glClearTexSubImageEXT, unsigned, int, int, int, int, int, int, int, unsigned, unsigned, const void*)
 GLFN(glCopyImageSubData, unsigned, unsigned, int, int, int, int, unsigned, unsigned, int, int, int, int, int, int, int)
 GLFN(glCopyImageSubDataEXT, unsigned, unsigned, int, int, int, int, unsigned, unsigned, int, int, int, int, int, int, int)
 GLFN(glCopyImageSubDataOES, unsigned, unsigned, int, int, int, int, unsigned, unsigned, int, int, int, int, int, int, int)
 
 #define BLIT(name) static void w_##name(int a, int b, int c, int d, int e, int f, int g, int h, S mask, S filter) { r_##name(a, b, c, d, e, f, g, h, (unsigned)mask, (unsigned)filter); }
-BLIT(glBlitFramebuffer) BLIT(glBlitFramebufferANGLE) BLIT(glBlitFramebufferNV)
+BLIT(glBlitFramebuffer)
 #define TSI3(name) static void w_##name(unsigned t, int l, int x, int y, int z, int w, int h, int dd, S fmt, S type, const void* p) { r_##name(t, l, x, y, z, w, h, dd, (unsigned)fmt, (unsigned)type, p); }
-TSI3(glTexSubImage3D) TSI3(glTexSubImage3DOES) TSI3(glClearTexSubImageEXT)
+TSI3(glTexSubImage3D)
 #define CTSI3(name) static void w_##name(unsigned t, int l, int x, int y, int z, int w, int h, int dd, S fmt, S size, const void* p) { r_##name(t, l, x, y, z, w, h, dd, (unsigned)fmt, (int)size, p); }
-CTSI3(glCompressedTexSubImage3D) CTSI3(glCompressedTexSubImage3DOES)
+CTSI3(glCompressedTexSubImage3D)
 #define CISD(name) static void w_##name(unsigned sn, unsigned st, int sl, int sx, int sy, int sz, unsigned dn, unsigned dt, S dl, S dx, S dy, S dz, S w, S h, S d) { r_##name(sn, st, sl, sx, sy, sz, dn, dt, (int)dl, (int)dx, (int)dy, (int)dz, (int)w, (int)h, (int)d); }
 CISD(glCopyImageSubData) CISD(glCopyImageSubDataEXT) CISD(glCopyImageSubDataOES)
 
@@ -359,16 +354,12 @@ void egl_gles_register(const std::string& angleDir) {
     R(g_gles, glCreateProgram); R(g_gles, glDeleteProgram);
     R(g_gles, glProgramBinary); R(g_gles, glGetProgramiv);
     R(g_gles, glReadPixels); R(g_gles, glGetIntegerv); R(g_gles, glBindFramebuffer);
-    R(g_gles, glBlitFramebuffer); R(g_gles, glBlitFramebufferANGLE); R(g_gles, glBlitFramebufferNV);
-    R(g_gles, glTexSubImage3D); R(g_gles, glTexSubImage3DOES); R(g_gles, glClearTexSubImageEXT);
-    R(g_gles, glCompressedTexSubImage3D); R(g_gles, glCompressedTexSubImage3DOES);
+    R(g_gles, glBlitFramebuffer); R(g_gles, glTexSubImage3D); R(g_gles, glCompressedTexSubImage3D);
     R(g_gles, glCopyImageSubData); R(g_gles, glCopyImageSubDataEXT); R(g_gles, glCopyImageSubDataOES);
 #undef R
 
 #define W(name) if (r_##name) g_glWrappers[#name] = (void*)w_##name
-    W(glBlitFramebuffer); W(glBlitFramebufferANGLE); W(glBlitFramebufferNV);
-    W(glTexSubImage3D); W(glTexSubImage3DOES); W(glClearTexSubImageEXT);
-    W(glCompressedTexSubImage3D); W(glCompressedTexSubImage3DOES);
+    W(glBlitFramebuffer); W(glTexSubImage3D); W(glCompressedTexSubImage3D);
     W(glCopyImageSubData); W(glCopyImageSubDataEXT); W(glCopyImageSubDataOES);
 #undef W
 
