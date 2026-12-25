@@ -7,12 +7,14 @@ const status = (m, p) => { $('m').textContent = m; if (p !== undefined) $('b').f
 const fail = m => { crw.crashes.push(m); console.error(m); $('e').style.display = 'block'; $('e').textContent += m + '\n'; };
 window.onerror = (m, f, l) => fail(`${m} (${f}:${l})`); window.onunhandledrejection = e => fail(String(e.reason && e.reason.stack || e.reason));
 
-// --- saves live in IndexedDB
-const db = await new Promise((ok, no) => { const r = indexedDB.open('crossyload', 2); r.onupgradeneeded = e => { if (e.oldVersion < 1) r.result.createObjectStore('files'); if (e.oldVersion < 2) r.result.createObjectStore('shaders', { autoIncrement: true }); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+// --- saves live in IndexedDB; without it (db is null) the game starts empty and keeps nothing
+const refused = e => { say(`[host] no saves: ${e}`); $('n').hidden = false; return null; };
+let db = await new Promise((ok, no) => { const r = indexedDB.open('crossyload', 2); r.onupgradeneeded = e => { if (e.oldVersion < 1) r.result.createObjectStore('files'); if (e.oldVersion < 2) r.result.createObjectStore('shaders', { autoIncrement: true }); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }).catch(refused);
 const store = m => db.transaction('files', m).objectStore('files');
-const saved = await new Promise(ok => { const o = [], r = store('readonly').openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return ok(o); o.push([c.key, c.value]); c.continue(); }; });
+// saves that can't be read must not be overwritten either
+const saved = !db ? [] : await new Promise((ok, no) => { const o = [], r = store('readonly').openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return ok(o); o.push([c.key, c.value]); c.continue(); }; r.onerror = () => no(r.error); }).catch(e => { db = refused(e); return []; });
 
-const seen = await new Promise(ok => { const r = db.transaction('shaders').objectStore('shaders').getAll(); r.onsuccess = () => ok(r.result); r.onerror = () => ok([]); });
+const seen = !db ? [] : await new Promise(ok => { const r = db.transaction('shaders').objectStore('shaders').getAll(); r.onsuccess = () => ok(r.result); r.onerror = () => ok([]); }).catch(() => []);
 // programs to prelink: those recorded in this browser plus an optional list next to the build (web/test/shaders.sh)
 const shaders = [...new Map([...await fetch('data/shaders.json').then(r => r.ok ? r.json() : []).catch(() => []), ...seen].map(x => [JSON.stringify(x), x])).values()];
 crw.shaders = () => JSON.stringify(shaders);
@@ -79,7 +81,7 @@ async function boot() {
                 case 'crash': fail(m); break;
                 case 'share': share(d); break;
                 case 'exit': say(`[host] exit ${m}`); break;
-                case 'persist': { const st = store('readwrite'); d.data ? st.put(d.data, d.name) : st.delete(d.name); break; }
+                case 'persist': { if (!db) break; const st = store('readwrite'); st.transaction.onabort = () => { const m = 'Saving failed: ' + st.transaction.error; if (!crw.crashes.includes(m)) fail(m); }; d.data ? st.put(d.data, d.name) : st.delete(d.name); break; }
             }
         };
         t.onerror = e => fail('worker: ' + e.message);
@@ -95,7 +97,7 @@ async function boot() {
     while (!U32[B + 12]) await new Promise(r => setTimeout(r, 5));
     glw = new Worker('gl.js', { type: 'module', name: 'gl' });
     const off = cv.transferControlToOffscreen(); let stats = null;
-    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
+    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db?.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
     glw.postMessage({ t: 'init', canvas: off, mem, hdr: U32[B + 12], debug: q.has('gldebug'), softEtc: q.has('softetc'), shaders }, [off]);
     crw.stats = () => new Promise(r => { stats = r; glw.postMessage({ t: 'stats' }); });
     crw.dump = (n = 1) => new Promise(r => { crw.ondump = r; glw.postMessage({ t: 'dump', n }); });
