@@ -7,12 +7,14 @@ const status = (m, p) => { $('m').textContent = m; if (p !== undefined) $('b').f
 const fail = m => { crw.crashes.push(m); console.error(m); $('e').style.display = 'block'; $('e').textContent += m + '\n'; };
 window.onerror = (m, f, l) => fail(`${m} (${f}:${l})`); window.onunhandledrejection = e => fail(String(e.reason && e.reason.stack || e.reason));
 
-// --- saves live in IndexedDB
-const db = await new Promise((ok, no) => { const r = indexedDB.open('crossyload', 2); r.onupgradeneeded = e => { if (e.oldVersion < 1) r.result.createObjectStore('files'); if (e.oldVersion < 2) r.result.createObjectStore('shaders', { autoIncrement: true }); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+// --- saves live in IndexedDB; without it (db is null) the game starts empty and keeps nothing
+const refused = e => { say(`[host] no saves: ${e}`); $('n').hidden = false; return null; };
+let db = await new Promise((ok, no) => { const r = indexedDB.open('crossyload', 2); r.onupgradeneeded = e => { if (e.oldVersion < 1) r.result.createObjectStore('files'); if (e.oldVersion < 2) r.result.createObjectStore('shaders', { autoIncrement: true }); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }).catch(refused);
 const store = m => db.transaction('files', m).objectStore('files');
-const saved = await new Promise(ok => { const o = [], r = store('readonly').openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return ok(o); o.push([c.key, c.value]); c.continue(); }; });
+// saves that can't be read must not be overwritten either
+const saved = !db ? [] : await new Promise((ok, no) => { const o = [], r = store('readonly').openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return ok(o); o.push([c.key, c.value]); c.continue(); }; r.onerror = () => no(r.error); }).catch(e => { db = refused(e); return []; });
 
-const seen = await new Promise(ok => { const r = db.transaction('shaders').objectStore('shaders').getAll(); r.onsuccess = () => ok(r.result); r.onerror = () => ok([]); });
+const seen = !db ? [] : await new Promise(ok => { const r = db.transaction('shaders').objectStore('shaders').getAll(); r.onsuccess = () => ok(r.result); r.onerror = () => ok([]); }).catch(() => []);
 // programs to prelink: those recorded in this browser plus an optional list next to the build (web/test/shaders.sh)
 const shaders = [...new Map([...await fetch('data/shaders.json').then(r => r.ok ? r.json() : []).catch(() => []), ...seen].map(x => [JSON.stringify(x), x])).values()];
 crw.shaders = () => JSON.stringify(shaders);
@@ -59,7 +61,7 @@ async function boot() {
     // --- initial process stack
     let sp = stackHi - 4096, s = sp + 2048; const put = t => { const b = enc.encode(t); U8.set(b, s); U8[s + b.length] = 0; const p = s; s += b.length + 1; return p; };
     const V = new BigUint64Array(mem.buffer); let k = sp >> 3; const w = v => V[k++] = BigInt(v);
-    const env = ['PATH=/system/bin', 'ANDROID_ROOT=/system', 'ANDROID_DATA=/data', 'TMPDIR=/tmp', 'TZ=' + tz(), ...(q.get('env') || '').split(',').filter(Boolean), ...(q.get('latency') ? ['CR_LATENCY=1'] : []), ...(q.get('ui') ? ['CR_UI_SCALE=' + q.get('ui')] : [])];
+    const env = ['PATH=/system/bin', 'ANDROID_ROOT=/system', 'ANDROID_DATA=/data', 'TMPDIR=/tmp', 'TZ=' + tz(), ...(q.get('env') || '').split(',').filter(Boolean), ...(q.get('latency') ? ['CR_LATENCY=1'] : []), ...(q.get('ui') ? ['CR_UI_SCALE=' + q.get('ui')] : []), 'CR_LANG=' + lang(navigator.language)];
     w(1); w(put('crossyload')); w(0); env.forEach(e => w(put(e))); w(0);
     const rnd = s; crypto.getRandomValues(new Uint8Array(16)).forEach(b => U8[s++] = b);
     for (const [a, v] of [[3, meta.phdr], [4, 56], [5, meta.phnum], [6, 4096], [7, 0], [9, meta.start], [11, 10123], [12, 10123], [13, 10123], [14, 10123], [16, 3], [17, 100], [23, 0], [25, rnd], [26, 0], [0, 0]]) { w(a); w(v); }
@@ -79,7 +81,7 @@ async function boot() {
                 case 'crash': fail(m); break;
                 case 'share': share(d); break;
                 case 'exit': say(`[host] exit ${m}`); break;
-                case 'persist': { const st = store('readwrite'); d.data ? st.put(d.data, d.name) : st.delete(d.name); break; }
+                case 'persist': { if (!db) break; const st = store('readwrite'); st.transaction.onabort = () => { const m = 'Saving failed: ' + st.transaction.error; if (!crw.crashes.includes(m)) fail(m); }; d.data ? st.put(d.data, d.name) : st.delete(d.name); break; }
             }
         };
         t.onerror = e => fail('worker: ' + e.message);
@@ -95,7 +97,7 @@ async function boot() {
     while (!U32[B + 12]) await new Promise(r => setTimeout(r, 5));
     glw = new Worker('gl.js', { type: 'module', name: 'gl' });
     const off = cv.transferControlToOffscreen(); let stats = null;
-    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
+    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db?.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
     glw.postMessage({ t: 'init', canvas: off, mem, hdr: U32[B + 12], debug: q.has('gldebug'), softEtc: q.has('softetc'), shaders }, [off]);
     crw.stats = () => new Promise(r => { stats = r; glw.postMessage({ t: 'stats' }); });
     crw.dump = (n = 1) => new Promise(r => { crw.ondump = r; glw.postMessage({ t: 'dump', n }); });
@@ -112,7 +114,7 @@ async function boot() {
     const ft = []; let lf = 0, lt = 0; crw.times = () => { const a = ft.splice(0).sort((x, y) => x - y), q = p => +(a[Math.floor(a.length * p)] || 0).toFixed(1); return { n: a.length, p50: q(.5), p95: q(.95), p99: q(.99), max: +(a.at(-1) || 0).toFixed(1), over25: a.filter(x => x > 25).length, over50: a.filter(x => x > 50).length }; };
     const tick = () => { { const f = I32[G + 4], n = performance.now(); if (f !== lf) { if (lt) ft.push((n - lt) / Math.max(1, f - lf)); lf = f; lt = n; } } Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
     setInterval(() => { const n = performance.now(), f = I32[G + 4]; crw.fps = (f - prev) * 1000 / (n - last); prev = f; last = n; crw.frames = f; if (q.has('fps')) $('f').textContent = crw.fps.toFixed(0) + ' fps'; if (f > 2) $('s').style.display = 'none'; }, 1000);
-    document.addEventListener('visibilitychange', () => { I32[B + 16] = document.hidden ? 1 : 0; if (ac) document.hidden ? ac.suspend() : ac.resume(); });
+    document.addEventListener('visibilitychange', () => { I32[B + 16] = document.hidden ? 1 : 0; Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); /* no frames come while hidden, but the runtime saves then */ if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 
     // --- input
     const push = (type, a, x, y) => { const h = I32[B + 9], p = B + 30 + (h & 255) * 4; I32[p] = type; I32[p + 1] = a; F32[p + 2] = x; F32[p + 3] = y; Atomics.store(I32, B + 9, h + 1); };
@@ -143,6 +145,12 @@ async function share({ data, text }) {
     try { if (navigator.share) return await navigator.share(what); } catch (e) { if (e.name === 'AbortError') return; }
     if (file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
     else if (text) await navigator.clipboard.writeText(text).catch(() => {});
+}
+function lang(tag) { // as Java's Locale.toString(), whose Indonesian is "in"; Unity knows Chinese scripts by country only
+    try {
+        const l = new Intl.Locale(tag).maximize(), c = l.language === 'zh' ? l.script === 'Hant' ? 'TW' : 'CN' : l.region;
+        return `${l.language === 'id' ? 'in' : l.language}_${c || 'US'}`;
+    } catch { return 'en_US'; }
 }
 function tz() { // POSIX TZ string for the current offset (no DST rules)
     const o = new Date().getTimezoneOffset(), a = Math.abs(o); return `LCL${o < 0 ? '-' : ''}${a / 60 | 0}:${String(a % 60).padStart(2, '0')}`;

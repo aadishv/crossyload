@@ -60,3 +60,4 @@ bool jni_render_frame();
 void jni_post_touch(int action, int pointerId, float x, float y, uint64_t eventNs = 0);
 void jni_post_key(int action, int keycode, uint64_t eventNs = 0);
 void jni_on_resize();
+void jni_save_prefs();

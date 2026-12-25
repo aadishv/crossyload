@@ -81,10 +81,10 @@ struct JPrefs : Object {
     }
     void save() {
         std::string tmp = file + ".tmp";
-        {
-            std::ofstream out(tmp);
-            for (auto& v : vals) out << v.second.first << '\t' << esc(v.first) << '\t' << esc(v.second.second) << '\n';
-        }
+        std::ofstream out(tmp);
+        for (auto& v : vals) out << v.second.first << '\t' << esc(v.first) << '\t' << esc(v.second.second) << '\n';
+        out.close();
+        if (!out) { LOGW("could not save %s", file.c_str()); remove(tmp.c_str()); return; } // disk full: keep the last good save
         rename(tmp.c_str(), file.c_str());
     }
 };
@@ -119,6 +119,12 @@ static std::shared_ptr<JPrefs> get_prefs(ENV* env, const std::string& name) {
         LOGI("SharedPreferences(%s): %zu values", name.c_str(), p->vals.size());
     }
     return p;
+}
+
+// Called when the game goes away: write what the game set since its last apply(), as Unity does when Android pauses it.
+void jni_save_prefs() {
+    std::lock_guard<std::mutex> g(g_prefsMutex);
+    for (auto& p : g_prefs) { std::lock_guard<std::mutex> l(p.second->m); p.second->save(); }
 }
 
 static std::shared_ptr<JFile> file_obj(ENV* env, const std::string& path) {
@@ -672,12 +678,14 @@ static void define_services(ENV* env) {
     dm->HookInstanceGetterFunction(env, "heightPixels", [](Object*) -> jint { return g_window.heightPx; });
 
     // Locale
+    static const std::string locale = [] { const char* l = getenv("CR_LANG"); return std::string(l && strchr(l, '_') ? l : "en_US"); }(); // as Locale.toString()
+    static const std::string lang = locale.substr(0, locale.find('_')), country = locale.substr(lang.size() + 1);
     auto loc = env->GetClass("java/util/Locale");
     loc->Hook(env, "getDefault", [](ENV* env, Class*) { return mk(env, "java/util/Locale"); });
-    loc->HookInstanceFunction(env, "getLanguage", [](ENV*, Object*) { return jstr("en"); });
-    loc->HookInstanceFunction(env, "getCountry", [](ENV*, Object*) { return jstr("US"); });
-    loc->HookInstanceFunction(env, "toLanguageTag", [](ENV*, Object*) { return jstr("en-US"); });
-    loc->HookInstanceFunction(env, "toString", [](ENV*, Object*) { return jstr("en_US"); });
+    loc->HookInstanceFunction(env, "getLanguage", [](ENV*, Object*) { return jstr(lang); });
+    loc->HookInstanceFunction(env, "getCountry", [](ENV*, Object*) { return jstr(country); });
+    loc->HookInstanceFunction(env, "toLanguageTag", [](ENV*, Object*) { return jstr("en-US"); }); // .NET's culture: the game saves numbers as text in it, so it must never change
+    loc->HookInstanceFunction(env, "toString", [](ENV*, Object*) { return jstr(locale); });
     loc->HookInstanceFunction(env, "getDisplayLanguage", [](ENV*, Object*) { return jstr("English"); });
     loc->HookInstanceFunction(env, "getISO3Language", [](ENV*, Object*) { return jstr("eng"); });
     loc->HookInstanceFunction(env, "getISO3Country", [](ENV*, Object*) { return jstr("USA"); });

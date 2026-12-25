@@ -280,6 +280,7 @@ void window_run_event_loop() {
         }
         }
     }
+    jni_save_prefs();
     SDL_Quit();
     _exit(0);
 }
