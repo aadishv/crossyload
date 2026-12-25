@@ -146,7 +146,7 @@ async function boot() {
     crw.stats = () => new Promise(r => { stats = r; glw.postMessage({ t: 'stats' }); });
     crw.dump = (n = 1) => new Promise(r => { crw.ondump = r; glw.postMessage({ t: 'dump', n }); });
     crw.shot = fbo => new Promise(r => { crw.onshot = r; glw.postMessage({ t: 'shot', fbo }); });
-    crw.png = async fbo => { // framebuffer as a PNG data URL (debugging)
+    crw.png = async fbo => { // framebuffer as a base64 PNG (debugging)
         const { w, h, px, err } = await crw.shot(fbo), c = new OffscreenCanvas(w, h), x = c.getContext('2d'), im = x.createImageData(w, h);
         for (let y = 0; y < h; y++) im.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4); for (let i = 3; i < im.data.length; i += 4) im.data[i] = 255;
         x.putImageData(im, 0, 0); const b = new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); let s = ''; for (const v of b) s += String.fromCharCode(v); return btoa(s);
