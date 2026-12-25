@@ -34,7 +34,6 @@ static void* g_egl;
 static void* g_gles;
 static void* (*r_eglGetProcAddress)(const char*);
 static EGLDisplay (*r_eglGetPlatformDisplay)(EGLenum, void*, const EGLAttrib*);
-static EGLDisplay (*r_eglGetPlatformDisplayEXT)(EGLenum, void*, const EGLint*);
 static EGLSurface (*r_eglCreateWindowSurface)(EGLDisplay, EGLConfig, void*, const EGLint*);
 static EGLContext (*r_eglCreateContext)(EGLDisplay, EGLConfig, EGLContext, const EGLint*);
 static EGLBoolean (*r_eglMakeCurrent)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
@@ -347,7 +346,7 @@ void egl_gles_register(const std::string& angleDir) {
     if (!g_egl || !g_gles) { LOGE("ANGLE load failed: %s", dlerror()); abort(); }
 
 #define R(lib, name) *(void**)&r_##name = dlsym(lib, #name)
-    R(g_egl, eglGetProcAddress); R(g_egl, eglGetPlatformDisplay); R(g_egl, eglGetPlatformDisplayEXT);
+    R(g_egl, eglGetProcAddress); R(g_egl, eglGetPlatformDisplay);
     R(g_egl, eglCreateWindowSurface); R(g_egl, eglCreateContext); R(g_egl, eglGetError);
     R(g_egl, eglMakeCurrent); R(g_egl, eglDestroyContext); R(g_egl, eglReleaseThread);
     R(g_egl, eglSwapBuffers); R(g_egl, eglQuerySurface); R(g_egl, eglSwapInterval);
