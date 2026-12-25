@@ -552,6 +552,69 @@ static void remove_redundant_cleanups() {
     if (a != 1 || b != 2) LOGW("redundant cleanups: expected 1 and 2");
 }
 
+// While timeScale is 0 (pause menu, "Revive?") UIManager broadcasts "Update" through its
+// whole hierarchy every frame, on top of the Update calls Unity makes anyway. Looking
+// for receivers in thousands of objects costs more than the rest of the frame.
+static void remove_pause_update_broadcast() {
+    if (getenv("CR_PAUSE_BROADCAST")) return;
+#ifdef CROSSY_WEB
+    if (!crw_native) return; // already applied by the translator
+#endif
+    void* broadcast = il2cpp_find_method("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "BroadcastMessage", 3);
+    int n = 0;
+    for (void* f : find_nested_methods("Assembly-CSharp.dll", "HipsterWhale.CrossyRoad", "UIManager", "<PauseUpdateHack>", "MoveNext", 0))
+        n += patch_calls(f, 0xE4, broadcast, false, 0xD503201F /* nop */);
+    if (n != 1) LOGW("pause update broadcast: patched %d calls, expected 1", n);
+}
+
+// Every restart ends with Resources.UnloadUnusedAssets, which walks all loaded objects
+// in one go just as the new run appears. The game has already unloaded what it tracks,
+// so little is left to find: do it every few restarts, or sooner if memory really grew.
+// None of the callers use the returned AsyncOperation.
+static void* (*icall_unloadUnusedAssets)();
+static int64_t (*icall_allocatedMemory)();
+static int g_unloadEvery = 10;
+static void* hook_UnloadUnusedAssets(const void*) {
+    static int skipped = -1; // the first call cleans up after booting
+    static int64_t base = 0;
+    int64_t mem = icall_allocatedMemory ? icall_allocatedMemory() : 0;
+    if (!base || mem < base) base = mem;
+    bool run = skipped < 0 || skipped + 1 >= g_unloadEvery || mem - base > 96 << 20;
+    LOGI("unload unused assets: %s, %lld MB allocated", run ? "run" : "skip", (long long)mem >> 20);
+    if (!run) { skipped++; return nullptr; }
+    skipped = 0; base = 0;
+    icall_unloadUnusedAssets();
+    return nullptr;
+}
+static void install_unload_policy() {
+    if (const char* n = getenv("CR_UNLOAD_EVERY")) g_unloadEvery = atoi(n);
+    *(void**)&icall_allocatedMemory = il2cpp_resolve_icall("UnityEngine.Profiling.Profiler::GetTotalAllocatedMemoryLong()");
+    *(void**)&icall_unloadUnusedAssets = il2cpp_resolve_icall("UnityEngine.Resources::UnloadUnusedAssets_Injected()");
+    void* m = il2cpp_find_method("UnityEngine.CoreModule.dll", "UnityEngine", "Resources", "UnloadUnusedAssets", 0);
+    if (!icall_unloadUnusedAssets || !replace_function(m, (void*)hook_UnloadUnusedAssets))
+        LOGW("could not replace Resources.UnloadUnusedAssets (%p, %p)", m, (void*)icall_unloadUnusedAssets);
+}
+
+// uGUI pushes the clip softness of every RectMask2D to all of its children every frame,
+// and each push makes the canvas look at that child again. Renderers start out with
+// hard edges, so there is nothing to push until the first mask asks for soft ones.
+static void (*orig_UpdateClipSoftness)(char*, const void*);
+static void hook_UpdateClipSoftness(char* self, const void* mi) {
+    static bool used = false;
+    if (!used) {
+        if (!*(int64_t*)(self + 0x74)) return; // RectMask2D.m_Softness (Vector2Int)
+        used = true;
+        LOGI("RectMask2D: softness in use, updating every frame again");
+    }
+    orig_UpdateClipSoftness(self, mi);
+}
+static void install_clip_softness_skip() {
+    if (getenv("CR_CLIP_SOFTNESS")) return;
+    void* m = il2cpp_find_method("UnityEngine.UI.dll", "UnityEngine.UI", "RectMask2D", "UpdateClipSoftness", 0);
+    if (!m || !(*(void**)&orig_UpdateClipSoftness = hook_function(m, (void*)hook_UpdateClipSoftness)))
+        LOGW("could not hook RectMask2D.UpdateClipSoftness (%p)", m);
+}
+
 static void apply_patches() {
 #ifdef CROSSY_WEB
     if (const char* p = getenv("CR_DUMP_METHODS")) dump_methods(p);
@@ -560,7 +623,10 @@ static void apply_patches() {
     install_remote_config();
     install_short_splash();
     install_skip_fps_test();
-    remove_redundant_cleanups();
+    remove_redundant_cleanups(); // looks for calls to UnloadUnusedAssets: before that is replaced
+    remove_pause_update_broadcast();
+    install_unload_policy();
+    install_clip_softness_skip();
     if (!getenv("CR_SELECTION_HIGHLIGHTS")) install_no_selection_highlights();
     // Every analytics event otherwise throws (and logs) a TypeInitializationException,
     // which costs milliseconds and caused visible hitches during play.

@@ -436,6 +436,10 @@ impl<'a, P: Prog> Fc<'a, P> {
                     self.push_args(0xf);
                     self.b.o(CALL);
                     match self.p.syscall_fn() { Some(g) => { let wi = self.p.wasm_index(g); self.b.u(wi as u64); if !self.b.emit { self.callees.push(g) } } None => { self.b.u(0) } }
+                } else if n == 2 { // futex wait: same arguments and results as the wasm instruction
+                    self.b.gw(0); self.b.gw(1); self.b.gx(2); self.b.atom(1, 2, 0); self.b.o(I64_EXT_U);
+                } else if n == 3 { // futex wake
+                    self.b.gw(0); self.b.gw(1); self.b.atom(0, 2, 0); self.b.o(I64_EXT_U);
                 } else {
                     self.b.ic(n as i32); self.push_args(0xf);
                     self.b.o(CALL); self.b.u(F_HCALL as u64);
