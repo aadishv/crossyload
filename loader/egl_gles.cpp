@@ -105,7 +105,6 @@ static EGLDisplay w_eglGetDisplay(void* native) {
     auto setBlob = (void (*)(EGLDisplay, void*, void*))r_eglGetProcAddress("eglSetBlobCacheFuncsANDROID");
     if (setBlob) {
         g_blobDir = paths::dataDir + "/cache/angle_blobs";
-        mkdir((paths::dataDir + "/cache").c_str(), 0755);
         mkdir(g_blobDir.c_str(), 0755);
         setBlob(g_display, (void*)blob_set, (void*)blob_get);
         LOGI("ANGLE blob cache at %s", g_blobDir.c_str());
@@ -287,7 +286,6 @@ void shader_cache_seed() {
     closedir(d);
     std::string id = version + std::to_string(names.size());
     if (slurp(marker) == id) return;
-    mkdir((paths::extDir + "/cache").c_str(), 0755);
     mkdir(dst.c_str(), 0755);
     int added = 0;
     struct stat st{};
