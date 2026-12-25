@@ -9,6 +9,8 @@ canvas{display:block;width:100vw;height:100vh;height:100dvh;outline:none}
 #b{width:240px;height:4px;background:#333}#b i{display:block;height:100%;width:0;background:#ddd}
 #e{position:fixed;left:0;right:0;bottom:0;max-height:50%;overflow:auto;background:#400;color:#fdd;font:12px ui-monospace,monospace;white-space:pre-wrap;padding:8px;display:none;user-select:text}
 #f{position:fixed;left:6px;top:4px;font:12px ui-monospace,monospace;color:#fff;text-shadow:0 0 3px #000;pointer-events:none}
+#l{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:#000a;color:#fff;font-size:18px;text-align:center}
+#l button{font:inherit;padding:10px 28px;border:0;border-radius:6px;background:#fff;color:#111;cursor:pointer}
 </style></head>
-<body><canvas id="c" tabindex="0"></canvas><div id="s"><div id="m">Loading</div><div id="b"><i></i></div><div id="n" hidden>This browser gives no access to saves: progress will not be kept.</div></div><div id="f"></div><pre id="e"></pre>
+<body><canvas id="c" tabindex="0"></canvas><div id="s"><div id="m">Loading</div><div id="b"><i></i></div><div id="n" hidden>This browser gives no access to saves: progress will not be kept.</div></div><div id="f"></div><pre id="e"></pre><div id="l" role="alert"><div>The graphics driver stopped.<br>Reload to continue.</div><button>Reload</button></div>
 <script type="module" src="main.js"></script></body></html>

@@ -253,7 +253,7 @@ self.onmessage = e => {
         RING = U32[H + 6] >> 2; MASK = U32[H + 5] - 1;
         gl = canvas.getContext('webgl2', { alpha: false, depth: true, stencil: true, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
         if (!gl) { post('fatal', 'WebGL 2 is not available in this browser'); return; }
-        canvas.addEventListener('webglcontextlost', () => post('fatal', 'The GPU context was lost. Reload the page to continue.'));
+        canvas.addEventListener('webglcontextlost', () => post('lost'));
         for (const x of Object.keys(EXTMAP)) have[x] = !!gl.getExtension(x);
         softEtc = d.softEtc || !have.WEBGL_compressed_texture_etc; if (softEtc) post('log', '[gl] decoding ETC2 textures in software');
         gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);

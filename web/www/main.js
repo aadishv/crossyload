@@ -1,10 +1,10 @@
 const $ = i => document.getElementById(i), q = new URLSearchParams(location.search);
 const BOOT = 0x10000, log = [];
 window.crw = { log, crashes: [] };
-let part = '';
+let part = '', lost = false;
 const say = m => { if (!m.startsWith('[') && !m.endsWith('\n') && m.length < 40 && !/^.\//.test(m)) { part += m; return; } m = (part + m).trimEnd(); part = ''; if (!m) return; log.push(m); if (log.length > 5000) log.shift(); console.log(m); };
 const status = (m, p) => { $('m').textContent = m; if (p !== undefined) $('b').firstChild.style.width = p * 100 + '%'; };
-const fail = m => { crw.crashes.push(m); console.error(m); $('e').style.display = 'block'; $('e').textContent += m + '\n'; };
+const fail = m => { crw.crashes.push(m); console.error(m); if (lost) return; $('e').style.display = 'block'; $('e').textContent += m + '\n'; };
 // a worker whose script could not be loaded gives an error without a message: try again after 1, 2 and 4 s, then say so once
 const again = (f, n) => { if (n < 3) { say(`[host] ${f} could not be loaded, trying again`); return new Promise(r => setTimeout(r, 1000 << n, true)); } const m = `${f} could not be loaded. Check your connection and reload the page.`; if (!crw.crashes.includes(m)) fail(m); return false; };
 window.onerror = (m, f, l) => fail(`${m} (${f}:${l})`); window.onunhandledrejection = e => fail(String(e.reason && e.reason.stack || e.reason));
@@ -108,13 +108,16 @@ async function boot() {
     status('Starting', 1);
     while (!U32[B + 12]) await new Promise(r => setTimeout(r, 5));
     await listed;
+    let ac = null;
+    // the gpu context is gone for good: stop the game behind the frozen picture and leave only the reload button
+    const gone = () => { if (lost) return; lost = true; I32[B + 16] = 1; if (ac) ac.suspend(); fail('The GPU context was lost.'); $('s').style.display = 'none'; $('l').style.display = 'flex'; $('l').lastChild.onclick = () => location.reload(); $('l').lastChild.focus(); };
     for (let n = 0; ; n++) { // the canvas can be handed over only once: not before the worker and its imports have loaded
         glw = new Worker('gl.js', { type: 'module', name: 'gl' });
         const err = await new Promise(ok => { glw.onmessage = () => ok(null); glw.onerror = ok; }); if (!err) break;
         glw.terminate(); if (err.message || !await again('gl.js', n)) return; // window.onerror shows real exceptions
     }
     const off = cv.transferControlToOffscreen(); let stats = null;
-    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db?.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
+    glw.onmessage = ({ data }) => { if (data.t === 'log') say(data.m); else if (data.t === 'fatal') fail(data.m); else if (data.t === 'lost') gone(); else if (data.t === 'stats') stats && stats(data.m); else if (data.t === 'shader') db?.transaction('shaders', 'readwrite').objectStore('shaders').add(data.m); else if (data.t === 'dump') crw.ondump(data.m); else if (data.t === 'shot') crw.onshot && crw.onshot(data); };
     glw.postMessage({ t: 'init', canvas: off, mem, hdr: U32[B + 12], debug: q.has('gldebug'), softEtc: q.has('softetc'), shaders }, [off]);
     crw.stats = () => new Promise(r => { stats = r; glw.postMessage({ t: 'stats' }); });
     crw.dump = (n = 1) => new Promise(r => { crw.ondump = r; glw.postMessage({ t: 'dump', n }); });
@@ -125,17 +128,16 @@ async function boot() {
         x.putImageData(im, 0, 0); const b = new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); let s = ''; for (const v of b) s += String.fromCharCode(v); return btoa(s);
     };
 
-    let ac = null;
     // --- display clock
     const vs = B + 8, G = U32[B + 12] >> 2; let frames = 0, last = performance.now(), prev = 0; crw.fps = 0;
     const ft = []; let lf = 0, lt = 0; crw.times = () => { const a = ft.splice(0).sort((x, y) => x - y), q = p => +(a[Math.floor(a.length * p)] || 0).toFixed(1); return { n: a.length, p50: q(.5), p95: q(.95), p99: q(.99), max: +(a.at(-1) || 0).toFixed(1), over25: a.filter(x => x > 25).length, over50: a.filter(x => x > 50).length }; };
     const tick = () => { { const f = I32[G + 4], n = performance.now(); if (f !== lf) { if (lt) ft.push((n - lt) / Math.max(1, f - lf)); lf = f; lt = n; } } Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); if (devicePixelRatio !== ratio) fit(); requestAnimationFrame(tick); }; // a new ratio alone does not resize the element, and its media query is not always told
     requestAnimationFrame(tick);
     setInterval(() => { const n = performance.now(), f = I32[G + 4]; crw.fps = (f - prev) * 1000 / (n - last); prev = f; last = n; crw.frames = f; if (q.has('fps')) $('f').textContent = crw.fps.toFixed(0) + ' fps'; if (f > 2) $('s').style.display = 'none'; }, 1000);
-    document.addEventListener('visibilitychange', () => { I32[B + 16] = document.hidden ? 1 : 0; Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); /* no frames come while hidden, but the runtime pauses the game and saves then */ if (ac) document.hidden ? ac.suspend() : ac.resume(); });
+    document.addEventListener('visibilitychange', () => { if (lost) return; I32[B + 16] = document.hidden ? 1 : 0; Atomics.add(I32, vs, 1); Atomics.notify(I32, vs); /* no frames come while hidden, but the runtime pauses the game and saves then */ if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 
     // --- input
-    const push = (type, a, x, y) => { const h = I32[B + 9], p = B + 30 + (h & 255) * 4; I32[p] = type; I32[p + 1] = a; F32[p + 2] = x; F32[p + 3] = y; Atomics.store(I32, B + 9, h + 1); };
+    const push = (type, a, x, y) => { if (lost) return; const h = I32[B + 9], p = B + 30 + (h & 255) * 4; I32[p] = type; I32[p + 1] = a; F32[p + 2] = x; F32[p + 3] = y; Atomics.store(I32, B + 9, h + 1); };
     const pt = (ty, e) => { const r = cv.getBoundingClientRect(); push(ty, 0, (e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height); };
     let down = null;
     cv.addEventListener('contextmenu', e => e.preventDefault());
@@ -156,16 +158,17 @@ async function boot() {
         wh.x += dx; wh.y += dy; push(2, 2, wh.x, wh.y); clearTimeout(wh.t); wh.t = setTimeout(wheelEnd, 300); // released sooner, a list glides on for several times the turn
     }, { passive: false });
     const KEY = { ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22, KeyW: 51, KeyA: 29, KeyS: 47, KeyD: 32, Space: 62, Enter: 66, Escape: 4 };
-    addEventListener('keydown', e => { const k = KEY[e.code]; if (!k || e.metaKey || e.ctrlKey) return; e.preventDefault(); if (!e.repeat) push(3, k, 0, 0); audio(); });
+    addEventListener('keydown', e => { const k = KEY[e.code]; if (lost || !k || e.metaKey || e.ctrlKey) return; e.preventDefault(); if (!e.repeat) push(3, k, 0, 0); audio(); });
     addEventListener('keyup', e => { const k = KEY[e.code]; if (k) push(4, k, 0, 0); });
     crw.push = push;
     const fit = () => { const [a, b] = size(); F32[B + 6] = dpr; if (a === W && b === H) return; W = a; H = b; glw.postMessage({ t: 'resize', w: W, h: H }); I32[B + 4] = W; I32[B + 5] = H; }; new ResizeObserver(fit).observe(cv);
 
     // --- audio (needs a user gesture)
     const audio = async () => {
+        if (lost) return;
         if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
         const p = U32[B + 13]; if (!p || !U32[(p >>> 2) + 3]) return;
-        ac = new AudioContext({ sampleRate: U32[(p >>> 2) + 2], latencyHint: 'interactive' }); await ac.audioWorklet.addModule('audio.js');
+        ac = new AudioContext({ sampleRate: U32[(p >>> 2) + 2], latencyHint: 'interactive' }); await ac.audioWorklet.addModule('audio.js'); if (lost) return;
         new AudioWorkletNode(ac, 'crossy-out', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { sab: mem.buffer, ptr: p } }).connect(ac.destination); ac.resume();
     };
     crw.audio = () => { const p = U32[B + 13] >>> 2; if (!p) return null; const f = F32.slice(p + 4, p + 4 + 32768); let pk = 0, nz = 0; for (const v of f) { const a = Math.abs(v); if (a > pk) pk = a; if (a > 1e-4) nz++; } return { state: ac && ac.state, rate: U32[p + 2], written: U32[p], read: U32[p + 1], buffered: I32[p] - I32[p + 1], peak: +pk.toFixed(3), nonzero: +(nz / f.length).toFixed(2) }; };
