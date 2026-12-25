@@ -501,4 +501,3 @@ extern "C" int crw_write_file(const char* path, const void* data, size_t n) {
     FILE* f = fopen(path, "wb"); if (!f) return -1; fwrite(data, 1, n, f); fclose(f); return 0;
 }
 extern "C" void crw_exit_stack(void* stack, size_t size) { thread_exit(stack, size); }
-extern "C" void crw_exit_plain(int) { thread_exit(nullptr, 0); }

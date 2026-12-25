@@ -1,5 +1,6 @@
 //! A64 instruction semantics, integer + memory part. SIMD/FP lives in simd.rs.
 use crate::build::*;
+use crate::func::POP_LOCKS;
 use crate::wasm::{op::*, *};
 
 #[inline] pub fn bits(w: u32, hi: u32, lo: u32) -> u32 { (w >> lo) & (((1u64 << (hi - lo + 1)) - 1) as u32) }
@@ -630,7 +631,8 @@ impl B {
             (false, false) => {
                 if self.emit && self.mon == u32::MAX { self.mon = self.new_local(I64) }
                 let m = self.mon;
-                if l { let o = self.addr(rn, 0); self.aload(size, o); if size != 3 { self.o(I64_EXT_U) } self.ltee(m); self.sx(rt) }
+                if !l && self.pop != Pop::No { self.pop_store(rs, rn, rt) }
+                else if l { let o = self.addr(rn, 0); self.aload(size, o); if size != 3 { self.o(I64_EXT_U) } self.ltee(m); self.sx(rt) }
                 else {
                     let o = self.addr(rn, 0); self.lget(m); if size != 3 { self.o(I32_WRAP) } self.arg(size, rt); self.mask(size);
                     self.atom([0x4a, 0x4b, 0x48, 0x49][size as usize], size as u8, o);
@@ -639,6 +641,22 @@ impl B {
             }
             _ => self.unimplemented(w),
         }
+    }
+    /// The stlxr that takes a node off a lock-free list. A cmpxchg alone would succeed when the head was popped and pushed back since the
+    /// ldaxr, with a next pointer that is out of date. So removals take turns, and next is read again once the node is known to be the head.
+    fn pop_store(&mut self, rs: u32, rn: u32, rt: u32) {
+        let (a, n, st, m) = (self.tmp(I32), self.tmp(I64), self.tmp(I32), self.mon);
+        let o = self.addr(rn, 0); if o != 0 { self.ic(o as i32); self.o(I32_ADD) } self.lset(a);
+        self.gx(rt); self.lset(n); self.ic(1); self.lset(st);
+        self.oo(&[LOOP, 0x40]); self.lget(a); self.ic(0xfc0); self.o(I32_AND); self.ic(1); self.atom(0x41, 2, POP_LOCKS); self.o(BR_IF); self.u(0); self.o(END);
+        if self.pop == Pop::Node {
+            self.lget(a); self.aload(3, 0); self.lget(m); self.o(I64_EQ); self.oo(&[IF, 0x40]);
+            self.lget(m); self.o(I32_WRAP); self.aload(3, 0); self.lget(n); self.o(I64_EQ); self.oo(&[IF, 0x40]);
+        }
+        self.lget(a); self.lget(m); self.lget(n); self.atom(0x49, 3, 0); self.lget(m); self.o(I64_NE); self.lset(st);
+        if self.pop == Pop::Node { self.oo(&[END, END]) }
+        self.lget(a); self.ic(0xfc0); self.o(I32_AND); self.ic(0); self.atom(0x17, 2, POP_LOCKS);
+        self.lget(st); self.sw(rs);
     }
     fn atomic(&mut self, w: u32) {
         self.side = true;

@@ -32,15 +32,15 @@ pub trait Prog: Sync {
 pub struct FuncIn { pub start: u64, pub end: u64, pub pads: Vec<u64>, pub sites: Vec<(u64, u64, u64)>, pub lsda: u64, pub special: Special, pub poll: bool, pub trace: bool, pub warm: bool /* returns at once when called with sp == 0: lets idle threads trigger compilation */ }
 
 #[derive(Default, Clone, Copy, Debug)]
-pub struct Stats { pub unimpl: u32, pub irreducible: u32, pub tables: u32, pub badbr: u32, pub outside: u32, pub oddin: u32, pub noslot: u32 }
+pub struct Stats { pub unimpl: u32, pub irreducible: u32, pub tables: u32, pub badbr: u32, pub outside: u32, pub oddin: u32, pub noslot: u32, pub pops: u32 }
 
 #[derive(Clone, Debug)]
 enum Term { Goto(usize), Cond(u32, u64, usize, usize), Ret, TailB(u64), TailBr(u32), Switch(u32, Vec<usize>, u64, u64), Trap, Fall, NoRet /* call that never returns */ }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind { Code, EntryStub, PadStub, Root, Tail /* conditional tail call */ }
-/// what is known about the frame at a program point: sp / x29 relative to the entry sp, frame slots of x19..x28
+/// what is known about the frame at a program point: sp / x29 relative to the entry sp, frame slots of x19..x29
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Fr { sp: i32, fp: i32, slot: [i32; 10] }
+struct Fr { sp: i32, fp: i32, slot: [i32; 11] }
 const UNK: i32 = i32::MIN; const NONE: i32 = i32::MIN + 1;
 struct Blk { s: u64, e: u64, kind: Kind, term: Term, succ: Vec<usize>, pred: Vec<usize>, a0: usize, a1: usize, i0: usize, i1: usize }
 #[derive(Clone, Copy)]
@@ -48,16 +48,17 @@ struct Ins { a0: u32, a1: u32, side: bool, dead: bool, call: u64 /* pc of a call
 
 pub struct Out { pub code: Vec<u8>, pub insum: u64, pub rlocal: u64, pub callees: Vec<u32>, pub rall: bool, pub kset: Vec<u64>, pub stats: Stats, pub badpc: Vec<(u64, u32)>, pub missing: Vec<u64>, pub ranges: Vec<(u64, u64)>, pub returns: bool, pub hints: Vec<(u32, u8)> }
 
-pub struct Fc<'a, P: Prog> { p: &'a P, pub b: B, blks: Vec<Blk>, ins: Vec<Ins>, callees: Vec<u32>, rall: bool, svcs: Vec<usize>, st: Stats, badpc: Vec<(u64, u32)>, capture: std::collections::HashMap<u64, u32>, caplocal: std::collections::HashMap<u64, u32>, missing: Vec<u64>, saves: std::collections::HashMap<u64, (u8, Vec<(u8, i32)>)>, fr: Fr, bfr: Vec<Fr>, esp: u32, pub noslot: u32, cs: u32, curcall: u64, lastsite: i32, cold: Vec<bool>, hints: Vec<(u32, u8)>, pub ninl: u32 }
+pub struct Fc<'a, P: Prog> { p: &'a P, pub b: B, blks: Vec<Blk>, ins: Vec<Ins>, callees: Vec<u32>, rall: bool, svcs: Vec<usize>, st: Stats, badpc: Vec<(u64, u32)>, capture: std::collections::HashMap<u64, u32>, caplocal: std::collections::HashMap<u64, u32>, missing: Vec<u64>, saves: std::collections::HashMap<u64, (u8, Vec<(u8, i32)>)>, fr: Fr, bfr: Vec<Fr>, popped: std::collections::HashSet<u64>, esp: u32, pub noslot: u32, cs: u32, curcall: u64, lastsite: i32, cold: Vec<bool>, hints: Vec<(u32, u8)>, pub ninl: u32 }
 
 pub const T_FN: u32 = 0; // type index of (i32,i64*4)->i64
 pub const F_HCALL: u32 = 0; // imported function indices
 pub const F_UNIMPL: u32 = 1;
 pub const PEND_ADDR: i32 = 0x18000; // guest address of the "signals pending" word
+pub const POP_LOCKS: u32 = 0x19000; // guest address of 64 locks, 64 bytes apart: list removals, by bits 6..11 of the head's address
 
 impl<'a, P: Prog> Fc<'a, P> {
     pub fn new(p: &'a P, helper_base: u32) -> Self {
-        Fc { p, b: B::new(helper_base), blks: vec![], ins: vec![], callees: vec![], rall: false, svcs: vec![], st: Stats::default(), badpc: vec![], capture: Default::default(), caplocal: Default::default(), missing: vec![], saves: Default::default(), fr: Fr { sp: 0, fp: UNK, slot: [NONE; 10] }, bfr: vec![], esp: 0, noslot: 0, cs: 0, curcall: 0, lastsite: -1, cold: vec![], hints: vec![], ninl: 0 }
+        Fc { p, b: B::new(helper_base), blks: vec![], ins: vec![], callees: vec![], rall: false, svcs: vec![], st: Stats::default(), badpc: vec![], capture: Default::default(), caplocal: Default::default(), missing: vec![], saves: Default::default(), fr: Fr { sp: 0, fp: UNK, slot: [NONE; 11] }, bfr: vec![], popped: Default::default(), esp: 0, noslot: 0, cs: 0, curcall: 0, lastsite: -1, cold: vec![], hints: vec![], ninl: 0 }
     }
 
     // ---------------------------------------------------------------- jump tables
@@ -253,8 +254,9 @@ impl<'a, P: Prog> Fc<'a, P> {
         if gc { self.spills() }
     }
     fn spills(&mut self) {
-        for i in 0..10 {
+        for i in 0..11 {
             let s = self.fr.slot[i];
+            if i == 10 && self.fr.fp != UNK { continue } // x29 is the frame pointer here
             if s == NONE { continue }
             if s == UNK { if !self.b.emit { self.noslot += 1 } continue }
             if self.fr.sp != UNK { self.b.spill(19 + i as u8, 0, s - self.fr.sp) } else { let e = self.esp; self.b.spill(19 + i as u8, e, s) }
@@ -267,8 +269,15 @@ impl<'a, P: Prog> Fc<'a, P> {
         let k = f.sites.iter().position(|s| pc >= s.0 && pc < s.1).map_or(0, |i| (f.sites[i].0 - f.start) as i32 + 1);
         if k != self.lastsite { let c = self.cs; self.b.ic(k); self.b.lset(c); self.lastsite = k }
     }
-    // ---- frame tracking (decode only)
-    fn track(&mut self, w: u32, pc: u64) {
+    // ---- frame tracking (decode only); returns true if the frame is popped: a second body or a jump back to the start may follow
+    fn track(&mut self, w: u32, pc: u64) -> bool {
+        let sp = self.fr.sp;
+        self.track1(w, pc);
+        let pop = sp != 0 && self.fr.sp == 0;
+        if pop { self.fr.slot.fill(NONE) }
+        pop
+    }
+    fn track1(&mut self, w: u32, pc: u64) {
         let fr = &mut self.fr;
         let (rd, rn) = (bits(w, 4, 0), bits(w, 9, 5));
         if let Some((_, v)) = self.saves.get(&pc) { for (r, o) in v { fr.slot[*r as usize - 19] = *o } }
@@ -313,13 +322,14 @@ impl<'a, P: Prog> Fc<'a, P> {
                             if let Some((a, b, v)) = regs {
                                 let ok = |r: u32| { let k = if v { r + 32 } else { r }; r != 31 && track >> k & 1 != 0 && st >> k & 1 != 0 };
                                 let mut m = 0u8; let mut sl = vec![];
-                                if ok(a) { m |= 1; if !v && a < 29 { sl.push((a as u8, 0)) } }
-                                if let Some(b) = b { if ok(b) { m |= 2; if !v && b < 29 { sl.push((b as u8, 8)) } } }
+                                if ok(a) { m |= 1; if !v && a < 30 { sl.push((a as u8, 0)) } }
+                                if let Some(b) = b { if ok(b) { m |= 2; if !v && b < 30 { sl.push((b as u8, 8)) } } }
                                 if m != 0 { out.push((pc, m, sl)) }
                             }
                         }
                     }
                     for ai in self.ins[ii].a0 as usize..self.ins[ii].a1 as usize { let a = &self.b.accs[ai]; if a.def && a.reg < 64 && bl.kind != Kind::EntryStub { st &= !(1u64 << a.reg) } }
+                    if bl.kind == Kind::Code && pc < bl.e && self.popped.contains(&pc) { st = track } // all restored
                     pc += 4;
                 }
                 if pass == 0 { for &s in &self.blks[id].succ { let n = inn[s] & st; if !seen[s] || n != inn[s] { inn[s] = n; seen[s] = true; work.push(s) } } }
@@ -332,11 +342,11 @@ impl<'a, P: Prog> Fc<'a, P> {
     /// forward dataflow of the frame state; resolves slot offsets of `saves` to entry-sp-relative ones
     fn frames(&mut self) {
         let nb = self.blks.len();
-        let start = Fr { sp: 0, fp: UNK, slot: [NONE; 10] };
+        let start = Fr { sp: 0, fp: UNK, slot: [NONE; 11] };
         // slot offsets first need the sp at the save
         for round in 0..2 {
             let mut inn: Vec<Option<Fr>> = vec![None; nb]; inn[0] = Some(start); let mut work = vec![0usize];
-            let mut all = [NONE; 10]; for (_, v) in self.saves.values() { for (r, o) in v { let x = &mut all[*r as usize - 19]; *x = if *x == NONE || *x == *o { *o } else { UNK } } }
+            let mut all = [NONE; 11]; for (_, v) in self.saves.values() { for (r, o) in v { let x = &mut all[*r as usize - 19]; *x = if *x == NONE || *x == *o { *o } else { UNK } } }
             while let Some(id) = work.pop() {
                 self.fr = inn[id].unwrap();
                 let (s, e, kind) = (self.blks[id].s, self.blks[id].e, self.blks[id].kind);
@@ -346,7 +356,7 @@ impl<'a, P: Prog> Fc<'a, P> {
                         let base = if bits(w, 29, 27) == 0b101 { let k = (sext(bits(w, 21, 15), 7) << 3) as i32; if bits(w, 24, 23) == 1 { 0 } else { k } } else if bit(w, 24) { (bits(w, 21, 10) << 3) as i32 } else if bits(w, 11, 10) == 1 { 0 } else { sext(bits(w, 20, 12), 9) as i32 };
                         if self.fr.sp == UNK { v.clear() } else if v.iter().all(|x| x.1 == 0 || x.1 == 8) { for x in v.iter_mut() { x.1 += self.fr.sp + base } }
                     } }
-                    self.track(w, pc); pc += 4 } }
+                    if self.track(w, pc) { self.popped.insert(pc); } else { self.popped.remove(&pc); } pc += 4 } }
                 let o = self.fr;
                 for s in self.blks[id].succ.clone() {
                     let n = match inn[s] { None => o, Some(i) => { let j = |a: i32, b: i32| if a == b { a } else if a == NONE { b } else if b == NONE { a } else { UNK }; let k = |a: i32, b: i32| if a == b { a } else { UNK }; Fr { sp: k(i.sp, o.sp), fp: k(i.fp, o.fp), slot: core::array::from_fn(|x| j(i.slot[x], o.slot[x])) } } };
@@ -388,9 +398,22 @@ impl<'a, P: Prog> Fc<'a, P> {
     fn insn(&mut self, w: u32, pc: u64, f: &FuncIn) {
         self.b.skipst = self.saves.get(&pc).map_or(0, |s| s.0);
         if matches!(flow(w, pc), Flow::Bl(_) | Flow::Blr(_) | Flow::Svc(_)) { self.site(f, pc) }
+        self.b.pop = self.pop(w, pc, f); if self.b.pop != Pop::No && !self.b.emit { self.st.pops += 1 }
         self.insn1(w, pc);
-        self.b.skipst = 0;
+        self.b.skipst = 0; self.b.pop = Pop::No;
         self.track(w, pc);
+    }
+    /// ldaxr xT,[xH]; cbz xT; ldr xN,[xT]; stlxr xN,[xH] or ldaxr; tst xT,#3; b.ne; ldr; cbz xN; stlxr or ldaxr; cbz; stlxr xzr
+    fn pop(&self, w: u32, pc: u64, f: &FuncIn) -> Pop {
+        if w & 0xffe07c00 != 0xc8007c00 { return Pop::No }
+        let at = |k: u64| if pc >= f.start + 4 * k { self.p.word(pc - 4 * k) } else { 0 };
+        let (n, cbz) = (bits(w, 4, 0), |x: u32, r: u32| x & 0xff00001f == 0xb4000000 | r);
+        let ldaxr = |x: u32, t: u32| x == 0xc85ffc00 | w & 0x3e0 | t;
+        if n == 31 { let t = bits(at(2), 4, 0); return if cbz(at(1), t) && ldaxr(at(2), t) { Pop::All } else { Pop::No } }
+        let k = if cbz(at(1), n) { 2 } else { 1 };
+        let t = bits(at(k), 9, 5);
+        let ok = at(k) == 0xf9400000 | t << 5 | n && if k == 1 { cbz(at(2), t) && ldaxr(at(3), t) } else { at(3) & 0xff00001f == 0x54000001 && at(4) == 0xf240041f | t << 5 && ldaxr(at(5), t) };
+        if ok { Pop::Node } else { Pop::No }
     }
     fn insn1(&mut self, w: u32, pc: u64) {
         match flow(w, pc) {
@@ -524,10 +547,11 @@ impl<'a, P: Prog> Fc<'a, P> {
         self.b.test = f.special == Special::Test;
         self.build(f);
         if f.poll { self.rall = true }
-        self.saves.clear(); self.noslot = 0;
-        self.bfr = vec![Fr { sp: UNK, fp: UNK, slot: [NONE; 10] }; self.blks.len()];
+        self.saves.clear(); self.popped.clear(); self.noslot = 0;
+        self.bfr = vec![Fr { sp: UNK, fp: UNK, slot: [NONE; 11] }; self.blks.len()];
         self.scan(f);
         if f.special != Special::Test {
+            self.frames(); // fills popped
             let any = self.find_saves(f);
             self.frames();
             if std::env::var("XDBG").map_or(false, |v| u64::from_str_radix(&v, 16) == Ok(f.start)) && emit { eprintln!("saves {:?}", self.saves); for (i, b) in self.blks.iter().enumerate() { eprintln!("{} {:x}-{:x} {:?} -> {:?} {:?}", i, b.s, b.e, b.kind, b.succ, self.bfr[i]) } }

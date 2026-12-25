@@ -148,6 +148,7 @@ void jni_start_unity() {
 bool jni_render_frame() {
     static JNIEnv* jenv = jni_env();
     static auto render = (jboolean (*)(JNIEnv*, jobject))native_of(ENV::FromJNIEnv(jenv), PA, "nativeRender");
+    LocalFrame frame;
     looper_pump();
     jni_pump_game_looper();
     il2cpp_tick();
@@ -229,8 +230,8 @@ void define_input(ENV* env) {
     me->HookInstanceFunction(env, "getPressure", [](ENV*, Object*) -> jfloat { return 1.0f; });
     me->HookInstanceFunction(env, "getPressure", [](ENV*, Object*, jint) -> jfloat { return 1.0f; });
     me->HookInstanceFunction(env, "getSize", [](ENV*, Object*, jint) -> jfloat { return 0.1f; });
-    me->HookInstanceFunction(env, "getTouchMajor", [](ENV*, Object*, jint) -> jfloat { return 10.0f; });
-    me->HookInstanceFunction(env, "getTouchMinor", [](ENV*, Object*, jint) -> jfloat { return 10.0f; });
+    me->HookInstanceFunction(env, "getTouchMajor", [](ENV*, Object*) -> jfloat { return 10.0f; });
+    me->HookInstanceFunction(env, "getTouchMinor", [](ENV*, Object*) -> jfloat { return 10.0f; });
     me->HookInstanceFunction(env, "getOrientation", [](ENV*, Object*, jint) -> jfloat { return 0.0f; });
     me->HookInstanceFunction(env, "getToolType", [](ENV*, Object*, jint) -> jint { return 1; }); // TOOL_TYPE_FINGER
     me->HookInstanceFunction(env, "getHistorySize", [](ENV*, Object*) -> jint { return 0; });

@@ -254,11 +254,15 @@ impl B {
         let d = ft == 1;
         let (o1, o0) = (bit(w, 21), bit(w, 15));
         // fmadd a+nm ; fmsub a-nm ; fnmadd -a-nm ; fnmsub -a+nm
-        let up = |s: &mut B| if !d { s.o(F64_PROMOTE) };
-        self.gf(d, ra); up(self); if o1 { self.o(F64_ABS + 1) }
-        self.gf(d, rn); up(self); self.gf(d, rm); up(self); self.o(F64_ABS + 9);
-        self.o(if o1 == o0 { F64_ABS + 7 } else { F64_ABS + 8 });
-        if !d { self.o(F32_DEMOTE) }
+        if d {
+            self.gf(d, ra); if o1 { self.o(F64_ABS + 1) }
+            self.gf(d, rn); if o1 != o0 { self.o(F64_ABS + 1) }
+            self.gf(d, rm); self.helper(H_FMA);
+        } else {
+            self.gf(d, ra); self.o(F64_PROMOTE); if o1 { self.o(F64_ABS + 1) }
+            self.gf(d, rn); self.o(F64_PROMOTE); self.gf(d, rm); self.o(F64_PROMOTE); self.o(F64_ABS + 9);
+            self.o(if o1 == o0 { F64_ABS + 7 } else { F64_ABS + 8 }); self.o(F32_DEMOTE);
+        }
         self.sf(d, rd);
     }
 

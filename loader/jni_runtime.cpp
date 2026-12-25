@@ -43,6 +43,7 @@ void JLooper::run() {
     // choreographer callbacks) are serviced by the same loop.
     if (!alooper) alooper = looper_prepare_current();
     for (;;) {
+        LocalFrame frame;
         int timeout;
         {
             std::lock_guard<std::mutex> g(m);
@@ -235,6 +236,7 @@ static void fire_frame_callbacks(int64_t vsyncNs, uint64_t onlyId) {
         }
     }
     if (due.empty()) return;
+    LocalFrame frame;
     auto env = ENV::FromJNIEnv(jni_env());
     for (auto& f : due)
         java_invoke(env, f.cb, "android/view/Choreographer$FrameCallback", "doFrame", "(J)V", {box_value(env, 'l', jvalue{.j = (jlong)vsyncNs})});

@@ -4,7 +4,7 @@ const [,,W,I,R]=process.argv; const mem=new WebAssembly.Memory({initial:65536,ma
 {const b=fs.readFileSync(I),v=new DataView(b.buffer,b.byteOffset),n=v.getUint32(0,true);let o=4+n*8;for(let i=0;i<n;i++){const a=v.getUint32(4+i*8,true),s=v.getUint32(8+i*8,true);U8.set(b.subarray(o,o+s),a);o+=s;}}
 const m=new WebAssembly.Module(fs.readFileSync(W)); const X=new WebAssembly.Instance(m,{e:{mem,hcall:()=>{throw new Error('hcall')},unimpl:(p,w)=>{throw new Error('unimpl '+p.toString(16)+' '+(w>>>0).toString(16))}}}).exports;
 const BUF=0x10000000,BSZ=0x40000,TP=0x0b000000,SI=0x0c000000; X.g31.value=BigInt(TP);
-const N0=+fs.readFileSync(W.replace('.wasm','.n'),'utf8'),T0=X.tab.length-N0-5;
+const N0=+fs.readFileSync(W.replace('.wasm','.n'),'utf8'),T0=X.tab.length-N0-6; // NIMP + NHELP of module.rs
 const f=fs.readFileSync(R),v=new DataView(f.buffer,f.byteOffset);let p=0;const orig=f.subarray(0,BSZ);U8.set(orig,BUF);p=BSZ;const o32=new Uint32Array(orig.slice().buffer);
 const exp32=o32.slice();const S=80+128;let runs=0;const bad=new Map();const isn=x=>(x&0x7f800000)===0x7f800000&&(x&0x7fffff);
 const mono=x=>x&0x80000000?-(x&0x7fffffff):x; const nearf=(a,b)=>{const d=Math.abs(mono(a|0)-mono(b|0));return d<=64;};

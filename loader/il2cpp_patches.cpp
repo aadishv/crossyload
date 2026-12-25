@@ -443,7 +443,7 @@ static void apply_desktop_tweaks() {
 
     const char* ui = getenv("CR_UI_SCALE");
     g_uiScale = ui ? (float)atof(ui) : 0.7f;
-    if (g_uiScale != 1.0f) {
+    { // also at 1: the web translation always jumps to the hook
         void* m = il2cpp_find_method("UnityEngine.UI.dll", "UnityEngine.UI", "CanvasScaler", "SetScaleFactor", 1);
         if (m && (*(void**)&orig_SetScaleFactor = hook_function(m, (void*)hook_SetScaleFactor)))
             LOGI("CanvasScaler.SetScaleFactor hooked, UI scale %.2f", g_uiScale);

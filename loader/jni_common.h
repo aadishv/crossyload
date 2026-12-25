@@ -30,6 +30,13 @@ inline std::string class_name(Object* o) {
 
 void jextends(ENV* env, const char* cls, const char* base);
 
+// Drops the local references made in its scope, as Java does when a native method returns.
+struct LocalFrame {
+    JNIEnv* e = jni_env();
+    LocalFrame() { e->PushLocalFrame(0); }
+    ~LocalFrame() { e->PopLocalFrame(nullptr); }
+};
+
 // Boxed primitive (java.lang.Integer etc.). t: i l f d b
 struct JBoxed : Object { char t; jvalue v; };
 inline std::shared_ptr<Object> box_value(ENV* env, char t, jvalue v) {

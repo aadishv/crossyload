@@ -2,7 +2,7 @@
 # Build and assemble dist/Crossyload.app (self-contained except for your APKs inside it).
 set -e
 cd "$(dirname "$0")/.."
-[ -d deps/libjnivm ] || tools/fetch_deps.sh
+tools/fetch_deps.sh
 [ -f game/lib/arm64-v8a/libunity.so ] || tools/prepare_game.sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DJNIVM_ENABLE_TRACE=OFF >/dev/null
 ninja -C build >/dev/null
