@@ -5,7 +5,6 @@
 #include <mcpelauncher/linker.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
-#include <GLES2/gl2ext.h>
 #include <string.h>
 #include <algorithm>
 #include <map>
@@ -50,8 +49,8 @@ static inline uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u;
 namespace gli { // same names as the C API, so lookups below resolve here
 #include "gl_gen.h"
 
-enum { NOP = 0, OP_GEN = 1, OP_DEL, OP_BUFDATA, OP_BUFSUB, OP_UNIFORM, OP_SHSRC, OP_TEXIMG, OP_CTEXIMG, OP_INVAL, OP_DRAWBUFS, OP_CLEARBUF, OP_SWAP, OP_SYNC, OP_ATTRLOC, OP_CREATE, /*16.. generated*/ };
-enum { S_CAPS = 1, S_GETI, S_REFLECT, S_FBSTATUS, S_READPIX, S_INTFMT, S_GETBUF, S_FINISH, S_ERROR };
+enum { OP_GEN = 1, OP_DEL, OP_BUFDATA, OP_BUFSUB, OP_UNIFORM, OP_SHSRC, OP_TEXIMG, OP_CTEXIMG, OP_INVAL, OP_DRAWBUFS, OP_CLEARBUF, OP_SWAP, OP_SYNC, OP_ATTRLOC, /*16.. generated*/ };
+enum { S_CAPS = 1, S_GETI, S_REFLECT, S_FBSTATUS, S_READPIX, S_INTFMT, S_GETBUF, S_FINISH };
 
 static uint32_t gl_sync(uint32_t what, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0, uint32_t d = 0, uint32_t e = 0, uint32_t f = 0, uint32_t g = 0) {
     if (g_stub) { H.ret[0] = what == S_FBSTATUS ? GL_FRAMEBUFFER_COMPLETE : 0; memset(g_reply, 0, 64); if (what == S_REFLECT) g_reply[0] = 1; return H.ret[0]; }
@@ -76,7 +75,7 @@ static void gl_payload(uint32_t op, const uint32_t* a, uint32_t n, const void* d
 struct BufInfo { uint32_t size = 0; uint8_t* map = nullptr; uint32_t mapOff = 0, mapLen = 0, access = 0; };
 static std::vector<BufInfo> g_bufs(1);
 static uint32_t g_bound[16]; // by slot
-static uint32_t g_fbDraw, g_fbRead, g_prog, g_vao, g_rbo, g_act = GL_TEXTURE0, g_vp[4], g_sc[4], g_unpackAlign = 4, g_unpackRow, g_unpackImg, g_packAlign = 4, g_packRow, g_skipR, g_skipP, g_skipI;
+static uint32_t g_fbDraw, g_fbRead, g_prog, g_vao, g_rbo, g_act = GL_TEXTURE0, g_vp[4], g_sc[4], g_unpackAlign = 4, g_unpackRow, g_unpackImg, g_packAlign = 4, g_skipR, g_skipP, g_skipI;
 static std::map<uint32_t, uint32_t> g_vaoElem; static std::map<uint64_t, uint32_t> g_texBind;
 static int slot(int t) { switch (t) { case GL_ARRAY_BUFFER: return 0; case GL_ELEMENT_ARRAY_BUFFER: return 1; case GL_UNIFORM_BUFFER: return 2; case GL_PIXEL_UNPACK_BUFFER: return 3; case GL_PIXEL_PACK_BUFFER: return 4; case GL_COPY_READ_BUFFER: return 5; case GL_COPY_WRITE_BUFFER: return 6; case GL_TRANSFORM_FEEDBACK_BUFFER: return 7; } return 8; }
 
@@ -94,7 +93,7 @@ static void glScissor(int x, int y, int w, int h) { g_sc[0] = x; g_sc[1] = y; g_
 static void glEnable(int c) { if (c == 0x92E0 || c == 0x8242 || c == 0x8DB9) return; enc_glEnable(c); } // debug output, framebuffer_srgb
 static void glDisable(int c) { if (c == 0x92E0 || c == 0x8242 || c == 0x8DB9) return; enc_glDisable(c); }
 static void glPixelStorei(int n, int v) {
-    switch (n) { case GL_UNPACK_ALIGNMENT: g_unpackAlign = v; break; case GL_UNPACK_ROW_LENGTH: g_unpackRow = v; break; case GL_UNPACK_IMAGE_HEIGHT: g_unpackImg = v; break; case GL_PACK_ALIGNMENT: g_packAlign = v; break; case GL_PACK_ROW_LENGTH: g_packRow = v; break;
+    switch (n) { case GL_UNPACK_ALIGNMENT: g_unpackAlign = v; break; case GL_UNPACK_ROW_LENGTH: g_unpackRow = v; break; case GL_UNPACK_IMAGE_HEIGHT: g_unpackImg = v; break; case GL_PACK_ALIGNMENT: g_packAlign = v; break;
         case GL_UNPACK_SKIP_ROWS: g_skipR = v; break; case GL_UNPACK_SKIP_PIXELS: g_skipP = v; break; case GL_UNPACK_SKIP_IMAGES: g_skipI = v; break; }
     enc_glPixelStorei(n, v);
 }
@@ -180,7 +179,6 @@ struct Attr { std::string name; uint32_t type, size; int loc; };
 struct Blk { std::string name; uint32_t size, binding, vs, fs; std::vector<uint32_t> idx; };
 struct Prog { bool ready = false; uint32_t linked = 0; std::string log; std::vector<Uni> u; std::vector<Attr> a; std::vector<Blk> b; std::map<std::string, int> loc; };
 static std::map<uint32_t, Prog> g_progs;
-static std::map<uint32_t, std::string> g_src;
 static void glShaderSource(unsigned s, int n, const char* const* str, const int* len) {
     std::string o; for (int i = 0; i < n; i++) o.append(str[i], len && len[i] >= 0 ? (size_t)len[i] : strlen(str[i]));
     uint32_t a[] = {s}; gl_payload(OP_SHSRC, a, 1, o.data(), o.size());
