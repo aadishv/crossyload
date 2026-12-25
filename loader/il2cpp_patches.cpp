@@ -409,22 +409,26 @@ void il2cpp_tick() {
 
 void il2cpp_set_target_fps(int fps) { g_targetFps = fps; }
 
+// Asks the GameController a yes/no question; -1 while the game is not up yet.
+static int ask_game_controller(void*& is, const char* method) {
+    if (!icall_set_targetFrameRate) return -1; // il2cpp is not up before the first frame
+    static auto getInstance = (void* (*)(const void*))il2cpp_find_method("Assembly-CSharp.dll", "", "GameController", "get_instance", 0);
+    if (!is) is = il2cpp_find_method("Assembly-CSharp.dll", "", "GameController", method, 0);
+    void* gc = getInstance && is ? getInstance(nullptr) : nullptr;
+    return gc ? ((bool (*)(void*, const void*))is)(gc, nullptr) : -1;
+}
 // True while the game is waiting for the tap that starts a run (title screen).
 // There keyboard input only drives UI navigation, so the loader turns the key
 // into a touch gesture instead. Main thread only.
 bool game_waiting_for_tap() {
-    if (!icall_set_targetFrameRate) return false; // il2cpp is not up before the first frame
-    static void* (*getInstance)(const void*);
-    static bool (*isReady)(void*, const void*);
-    static bool resolved = false;
-    if (!resolved) {
-        resolved = true;
-        *(void**)&getInstance = il2cpp_find_method("Assembly-CSharp.dll", "", "GameController", "get_instance", 0);
-        *(void**)&isReady = il2cpp_find_method("Assembly-CSharp.dll", "", "GameController", "IsReadyToStartGameWithTap", 0);
-    }
-    if (!getInstance || !isReady) return false;
-    void* gc = getInstance(nullptr);
-    return gc && isReady(gc, nullptr);
+    static void* is;
+    return ask_game_controller(is, "IsReadyToStartGameWithTap") == 1;
+}
+// Still loading, or in a run that is not over; also while paused, where any touch
+// resumes. Main thread only.
+bool game_loading_or_in_run() {
+    static void *started, *over;
+    return ask_game_controller(started, "get_IsGameStarted") != 0 && ask_game_controller(over, "get_IsGameOver") != 1;
 }
 
 static void apply_desktop_tweaks() {

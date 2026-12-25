@@ -122,10 +122,22 @@ async function boot() {
     const pt = (ty, e) => { const r = cv.getBoundingClientRect(); push(ty, 0, (e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height); };
     let down = null;
     cv.addEventListener('contextmenu', e => e.preventDefault());
-    cv.addEventListener('pointerdown', e => { if (e.button || down !== null) return; down = e.pointerId; cv.setPointerCapture(e.pointerId); cv.focus(); pt(0, e); audio(); });
+    cv.addEventListener('pointerdown', e => { if (e.button || down !== null) return; wheelEnd(); down = e.pointerId; cv.setPointerCapture(e.pointerId); cv.focus(); pt(0, e); audio(); });
     cv.addEventListener('pointermove', e => { if (e.pointerId === down) pt(2, e); });
     const up = e => { if (e.pointerId === down) { down = null; pt(1, e); } }; cv.addEventListener('pointerup', up);
     cv.addEventListener('pointercancel', e => { if (e.pointerId === down) { down = null; pt(5, e); } });
+    // the wheel drags what is under the cursor (a > 0: the runtime drops it on the title and in a run); a = 1 gets a frame of its own; it ends cancelled, never a click
+    let wh = null; const wheelEnd = () => { if (wh) { clearTimeout(wh.t); push(5, 1, wh.x, wh.y); wh = null; } };
+    cv.addEventListener('wheel', e => {
+        if (e.ctrlKey) return; e.preventDefault(); if (down !== null || !(e.deltaX || e.deltaY)) return;
+        const r = cv.getBoundingClientRect(), k = W / r.width, u = [1, 24, r.height][e.deltaMode] * k;
+        const dx = -e.deltaX * u, dy = -e.deltaY * u;
+        if (!wh) { // a list only starts to follow once the touch has moved some way, so go that far first
+            wh = { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * H / r.height }; push(0, 1, wh.x, wh.y);
+            const d = 20 * k / Math.hypot(dx, dy); wh.x += dx * d; wh.y += dy * d; push(2, 1, wh.x, wh.y);
+        }
+        wh.x += dx; wh.y += dy; push(2, 2, wh.x, wh.y); clearTimeout(wh.t); wh.t = setTimeout(wheelEnd, 300); // released sooner, a list glides on for several times the turn
+    }, { passive: false });
     const KEY = { ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22, KeyW: 51, KeyA: 29, KeyS: 47, KeyD: 32, Space: 62, Enter: 66, Escape: 4 };
     addEventListener('keydown', e => { const k = KEY[e.code]; if (!k || e.metaKey || e.ctrlKey) return; e.preventDefault(); if (!e.repeat) push(3, k, 0, 0); audio(); });
     addEventListener('keyup', e => { const k = KEY[e.code]; if (k) push(4, k, 0, 0); });

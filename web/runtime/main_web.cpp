@@ -26,6 +26,7 @@ void window_share(const std::string& path, const std::string&, const std::string
 void choreographer_tick(int64_t vsyncNs);
 void frame_pacer_wake() {}
 void il2cpp_set_target_fps(int fps);
+bool game_waiting_for_tap(); bool game_loading_or_in_run();
 void remote_config_start();
 void gl_register();
 void gl_native_stub();
@@ -77,11 +78,16 @@ static void post_input(int type, int key, float x, float y) {
 }
 static void pump_input() {
     CrwBoot* b = CRW_BOOT;
+    static bool drop = true; // a wheel turn (a > 0) scrolls lists, but must not start a run or hop in one; true at first as a full queue can lose the down
     uint32_t h = __atomic_load_n(&b->inHead, __ATOMIC_ACQUIRE); if (h - b->inTail > 256) b->inTail = h - 256; // the page overwrote the oldest
     while (b->inTail != __atomic_load_n(&b->inHead, __ATOMIC_ACQUIRE)) {
         CrwInput e = b->in[b->inTail & 255];
         __atomic_store_n(&b->inTail, b->inTail + 1, __ATOMIC_RELEASE);
+        bool touch = e.type < 3 || e.type == 5;
+        if (e.type == 0) drop = e.a && (game_waiting_for_tap() || game_loading_or_in_run());
+        if (touch && drop) continue;
         post_input(e.type, e.a, e.x, e.y);
+        if (touch && e.a == 1) break; // needs a frame of its own: Unity merges the moves of a frame
     }
     float S = b->scale; int W = b->width, H = b->height;
     // Unity caches Screen.dpi (swipe distance) until a resize, so a new scale alone sends one too
