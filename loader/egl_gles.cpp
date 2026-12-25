@@ -117,7 +117,6 @@ static EGLDisplay w_eglGetDisplay(void* native) {
 static EGLSurface w_eglCreateWindowSurface(EGLDisplay d, EGLConfig c, void* win, const EGLint* attribs) {
     EGLSurface s = r_eglCreateWindowSurface(d, c, g_window.metalLayer, attribs);
     LOGI("eglCreateWindowSurface(%p) -> %p err=%x", win, s, r_eglGetError());
-    if (s) r_eglSwapInterval(d, 0);
     return s;
 }
 
