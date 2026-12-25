@@ -195,7 +195,7 @@ struct JKeyEvent : Object {
 // the frame that processed it.
 
 static void note_consumed(uint64_t hostNs, const char* what) {
-    if (!g_latency || !hostNs) return;
+    if (!g_latency) return;
     LOGI("latency: %s consumed %.2f ms after OS event", what, (SDL_GetTicksNS() - hostNs) / 1e6);
 }
 
