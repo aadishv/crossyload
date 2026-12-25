@@ -1,5 +1,5 @@
 class Out extends AudioWorkletProcessor {
-    constructor(o) { super(); const { sab, ptr } = o.processorOptions; this.h = new Int32Array(sab, ptr, 4); this.s = new Float32Array(sab, ptr + 16, 32768); this.last = 0; }
+    constructor(o) { super(); const { sab, ptr } = o.processorOptions; this.h = new Int32Array(sab, ptr, 4); this.s = new Float32Array(sab, ptr + 16, 32768); }
     process(_, [out]) {
         const l = out[0], r = out[1], n = l.length; let rd = this.h[1]; const av = (Atomics.load(this.h, 0) - rd) | 0;
         const k = Math.min(av, n);
