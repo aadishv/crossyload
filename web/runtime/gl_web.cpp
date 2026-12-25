@@ -102,8 +102,7 @@ static void glPixelStorei(int n, int v) {
 static void glReadBuffer(int b) { enc_glReadBuffer(b); }
 static void glDrawElements(int m, int n, int t, const void* i) { enc_glDrawElements(m, n, t, i); }
 static void glDrawElementsInstanced(int m, int n, int t, const void* i, int c) { enc_glDrawElementsInstanced(m, n, t, i, c); }
-static int fixfmt(int f) { return f == 0x81A5 ? 0x81A5 : f; }
-static void glRenderbufferStorage(int t, int f, int w, int h) { enc_glRenderbufferStorage(t, fixfmt(f), w, h); }
+static void glRenderbufferStorage(int t, int f, int w, int h) { enc_glRenderbufferStorage(t, f, w, h); }
 static void glTexStorage2D(int t, int l, int f, int w, int h) { enc_glTexStorage2D(t, l, f, w, h); }
 static void glTexStorage3D(int t, int l, int f, int w, int h, int d) { enc_glTexStorage3D(t, l, f, w, h, d); }
 static void glFramebufferTexture2D(int t, int a, int tt, unsigned x, int l) { enc_glFramebufferTexture2D(t, a, tt, x, l); }
